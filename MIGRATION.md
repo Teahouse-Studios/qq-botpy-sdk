@@ -68,12 +68,48 @@
   否则会按超出自身配额的速率发出，触发 `40034100 主动消息发送超过频控限制`。SDK 会在构造
   整流器时打印当前档位并提醒未认证机器人降档。
 
+## 群管理、事件与消息字段补齐（2026-11 ~ 12）
+
+- `BotAPI` 新增 `get_group_announces(group_openid, *, cursor=None, limit=None)`：调用
+  `GET /v2/groups/{group_openid}/announces`，`cursor` 须为 `str`、`limit` 须为 1~50 的整数
+  （`bool` 会被拒绝）；返回平台原始响应 `{"announces": [...], "next_cursor": "..."}`，并提供
+  `GroupAnnouncement` / `GroupAnnouncementList` 类型。入群须知 `type="instruction"` 仅在首页出现。
+- `BotAPI` 新增 `generate_url_link(callback_data=None)`：调用 `POST /v2/generate_url_link`，
+  `callback_data` 须为不超过 32 字符的字符串或 `None`，返回 `{"data": {"url": "..."}}`。
+- `GroupInfo` 补 `owner_openid`、`owner_union_openid`；`GroupBotState` 补 `admin_permissions`
+  （每项 `permission` / `group_authorized`，权限项为 `remove_member`、`recall_others_message`、
+  `at_all_members`）。
+- 新增 `GROUP_BOT_PROACTIVE_MSG_CHANGE`、`GROUP_BOT_RECV_SCOPE_CHANGE`、`GROUP_MEMBER_ROLE_CHANGE`、
+  `GROUP_BOT_PERMISSION_CHANGE` 四类 `public_messages` 事件的解析与回调：`on_group_bot_proactive_msg_change`、
+  `on_group_bot_recv_scope_change`、`on_group_member_role_change`、`on_group_bot_permission_change`，
+  事件对象分别为 `GroupBotProactiveMsgChangeEvent`、`GroupBotRecvScopeChangeEvent`、
+  `GroupMemberRoleChangeEvent`、`GroupBotPermissionChangeEvent`（可从 `botpy.manage` 导入）。
+- `GroupMessage` / `C2CMessage`（及 `BaseMessage`）新增 `message_type`、`ark_data`、`ark_type`（只读，
+  在顶层 ARK 或引用消息 `msg_elements[].ark_data` 中查找）、`msg_elements`；`ark_type` 新增
+  `picture` 枚举。`botpy.types.gateway` / `botpy.types.message` 补齐 `ARKData`、`MsgElement`、
+  `MessageExtras`、`MessagePayload`、`DirectMessagePayload` 等类型，原有字段和位置参数保持兼容。
+- 协议层 `InboundMessage` 同步提供 `message_type`、`ark_type`、`ark_data`、`msg_elements`，并在
+  `metadata` 中保留 `ark_type` / `ark_data`；消息对象仍保留原始 `raw`。
+
 ## 消息发送
 
 - `Client.send_text()` 超过 5000 字符时会自动切分；单段仍返回单个响应，多段返回响应列表。
 - `Client(markdown_support=True)` 会让 `send_text()` 使用 Markdown 消息；未获平台权限时保持默认值 `False`。
-- C2C/群聊对同一入站 `msg_id` 默认最多发送 4 次被动回复。超过一小时或次数上限后，SDK 会移除
+- **被动回复有效期与次数按消息来源区分**：有效期由 5 分钟延长为 60 分钟；同一入站 `msg_id`
+  的单聊回复默认最多 4 次，群聊回复默认最多 5 次（此前两档共用全局默认 4 次）。机器人开发者
+  为群主或管理员时，可传 `ReplyLimiter(group_limit=50)` 将群聊上限提高到 50 次；显式
+  `ReplyLimiter(limit=N)` 仍作为全局次数上限覆盖两档。超过有效期或次数上限后，SDK 仍移除
   `msg_id`、`event_id` 和 `msg_seq`，自动转为主动消息。
+- **群消息 `msg_id` 支持用于单聊回复**：`ReplyLimiter` 新增 `register_message(message_id, scope)`、
+  `scope="c2c"|"group"` 参数与 `effective_limit()`；`Client` 会登记入站消息的原始来源，使同一个
+  群消息 `msg_id` 在群聊与单聊回复之间共用群聊的次数上限，判断有效期时不再只看发送接口。
+- **群消息撤回错误细分**：`recall_group_message()` / `recall_c2c_message()` 对 40062003、
+  40064004、40064009、40064010、50065001 分别抛出 `MessageRecallError` 的具体子类
+  （`RecallPermissionDeniedError`、`RecallWindowExpiredError`、`MessageRecalledByOtherError`、
+  `MessageAlreadyRecalledError`、`RecallRetryableError`），这些子类同时是 `ApiError`；未识别的
+  错误码行为不变。按具体异常捕获的代码需放在 `ApiError` 之前。
+- **群基本信息限频调整为 30 QPS（按 appid）**：`GET /v2/groups/{}/info` 的默认整流由 30/60s
+  改为 30/1s；`GET /v2/groups/{}/announces` 新增 30 QPS 规则；`get_group_bot_state()` 保持 30 QPM。
 - **消息发送改为按平台 `err_code` 决策**：`ApiError.from_response()` 现在优先读取 `err_code`
   （此前只读 `code`，导致 `ApiError.code` 常为 `None`）。`Client.send()` 会据此
   ① 在 `msg_id`/`event_id` 失效时回退为主动消息重发一次，② 在 `40054005` 去重时首次换

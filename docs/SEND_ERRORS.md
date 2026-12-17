@@ -52,6 +52,11 @@
 回退只发生一次；如果消息本来就是主动消息，错误直接抛给调用方。回退成功后**不会**
 占用被动回复次数（`ReplyLimiter` 只在真正以被动回复送达时记账）。
 
+被动回复的本地预算与平台一致：单聊消息为 60 分钟内 4 次；群聊消息为 60 分钟内默认 5 次，
+机器人开发者为群主或管理员并配置 `ReplyLimiter(group_limit=50)` 时为 50 次。群消息的
+`msg_id` 用于单聊接口时仍按群消息计时并与群内回复共用次数，达到上限或过期后同样走上面的
+主动消息回退。
+
 ### 2. 消息被去重 `40054005`
 
 `40054005`（消息被去重，文档建议「请确保每次请求使用不同的 msgseq 值」）单独处理：
@@ -142,3 +147,20 @@ client = MyClient(
 
 POST 消息发送在 `ApiClient` 层依旧不会自动重放 5xx（避免非幂等重复），业务层的重发只由
 `err_code` 语义和网络异常驱动。
+
+## 撤回消息错误
+
+`recall_group_message()` / `recall_c2c_message()`（以及 `client.recall_message()`）遇到以下错误码时，
+会抛出 `ApiError` 的对应子类，便于按原因处理而不是比较字符串消息：
+
+| 错误码 | 异常类型 | 含义 |
+| --- | --- | --- |
+| 40062003 | `RecallPermissionDeniedError` | 无权撤回该消息 |
+| 40064004 | `RecallWindowExpiredError` | 撤回时限已过 |
+| 40064009 | `MessageRecalledByOtherError` | 消息已被其他成员撤回 |
+| 40064010 | `MessageAlreadyRecalledError` | 消息已被机器人自己撤回 |
+| 50065001 | `RecallRetryableError` | 平台侧暂时失败，可稍后重试 |
+
+所有异常均继承 `MessageRecallError(ApiError)`，保留 `reason`、`code`、`trace_id`、`method`、`url`
+等字段，原始 `ApiError` 在 `__cause__` 中。其他错误码仍原样抛出 `ApiError`，不会误判。
+这些异常可从 `botpy.errors` 或 `botpy.protocol.errors` 导入。

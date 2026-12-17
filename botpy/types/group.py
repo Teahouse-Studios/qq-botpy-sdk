@@ -4,6 +4,8 @@ from typing import List, Literal, TypedDict, Union
 
 GroupRecvMsgSetting = Literal["all", "only_mention", "mention_and_context"]
 GroupMemberRole = Literal["member", "owner", "admin"]
+BotPermission = Literal["remove_member", "recall_others_message", "at_all_members"]
+GroupAnnouncementType = Literal["announcement", "instruction"]
 
 
 class GroupInfo(TypedDict):
@@ -14,6 +16,22 @@ class GroupInfo(TypedDict):
     group_tags: List[str]
     group_member_num: int
     union_group_openid: str
+    owner_openid: str
+    owner_union_openid: str
+
+
+class BotPermissionItem(TypedDict):
+    """机器人在群内的一项管理员权限及群主授权状态。"""
+
+    permission: BotPermission
+    group_authorized: bool
+
+
+class BotPermissionChangeItem(TypedDict):
+    """机器人管理员权限的单项变更结果。"""
+
+    permission: BotPermission
+    enabled: bool
 
 
 class GroupBotState(TypedDict):
@@ -22,6 +40,35 @@ class GroupBotState(TypedDict):
     allow_proactive_msg: bool
     recv_msg_setting: GroupRecvMsgSetting
     member_role: GroupMemberRole
+    admin_permissions: List[BotPermissionItem]
+
+
+class GroupAnnouncement(TypedDict):
+    """群公告或入群须知。"""
+
+    content: str
+    publish_time: str
+    pinned: bool
+    publisher_openid: str
+    publisher_name: str
+    read_count: int
+    images: List[str]
+    type: GroupAnnouncementType
+
+
+class GroupAnnouncementList(TypedDict):
+    announces: List[GroupAnnouncement]
+    next_cursor: str
+
+
+class ShareLinkData(TypedDict):
+    url: str
+
+
+class ShareLink(TypedDict):
+    """生成分享链接接口的响应体。"""
+
+    data: ShareLinkData
 
 
 class GroupMember(TypedDict):

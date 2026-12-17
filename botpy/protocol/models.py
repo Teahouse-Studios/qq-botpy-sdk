@@ -69,3 +69,7 @@ class InboundMessage:
     metadata: Dict[str, Any] = field(default_factory=dict)
     author_avatar: Optional[str] = None
     author_union_openid: Optional[str] = None
+    message_type: Optional[int] = None
+    ark_type: Optional[str] = None
+    ark_data: Optional[Mapping[str, Any]] = None
+    msg_elements: List[Mapping[str, Any]] = field(default_factory=list)

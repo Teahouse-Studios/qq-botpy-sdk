@@ -5,7 +5,16 @@ from typing import List, Callable, Dict, Any, Mapping, Optional
 from .channel import Channel
 from .guild import Guild
 from .interaction import Interaction
-from .manage import C2CManageEvent, GroupJoinRequestEvent, GroupManageEvent, GroupMemberEvent
+from .manage import (
+    C2CManageEvent,
+    GroupBotPermissionChangeEvent,
+    GroupBotProactiveMsgChangeEvent,
+    GroupBotRecvScopeChangeEvent,
+    GroupJoinRequestEvent,
+    GroupManageEvent,
+    GroupMemberEvent,
+    GroupMemberRoleChangeEvent,
+)
 from .message import C2CMessage, GroupMessage, Message, DirectMessage, MessageAudit
 from .user import Member
 from .reaction import Reaction
@@ -370,6 +379,22 @@ class ConnectionState:
     def parse_group_join_request(self, payload):
         _event = GroupJoinRequestEvent(self.api, payload.get("id", None), payload.get("d", {}))
         self._dispatch("group_join_request", _event)
+
+    def parse_group_bot_proactive_msg_change(self, payload):
+        _event = GroupBotProactiveMsgChangeEvent(self.api, payload.get("id", None), payload.get("d", {}))
+        self._dispatch("group_bot_proactive_msg_change", _event)
+
+    def parse_group_bot_recv_scope_change(self, payload):
+        _event = GroupBotRecvScopeChangeEvent(self.api, payload.get("id", None), payload.get("d", {}))
+        self._dispatch("group_bot_recv_scope_change", _event)
+
+    def parse_group_member_role_change(self, payload):
+        _event = GroupMemberRoleChangeEvent(self.api, payload.get("id", None), payload.get("d", {}))
+        self._dispatch("group_member_role_change", _event)
+
+    def parse_group_bot_permission_change(self, payload):
+        _event = GroupBotPermissionChangeEvent(self.api, payload.get("id", None), payload.get("d", {}))
+        self._dispatch("group_bot_permission_change", _event)
 
     def parse_friend_add(self, payload):
         _event = C2CManageEvent(self.api, payload.get("id", None), payload.get("d", {}))

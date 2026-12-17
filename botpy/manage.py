@@ -66,6 +66,118 @@ class GroupMemberEvent:
         return str({items: str(getattr(self, items)) for items in self.__slots__ if not items.startswith("_")})
 
 
+class GroupBotProactiveMsgChangeEvent:
+    """GROUP_BOT_PROACTIVE_MSG_CHANGE：机器人主动消息开关变更。"""
+
+    __slots__ = (
+        "_api",
+        "event_id",
+        "timestamp",
+        "group_openid",
+        "bot_openid",
+        "op_member_openid",
+        "allow_proactive_msg",
+        "previous_allow_proactive_msg",
+    )
+
+    def __init__(self, api: BotAPI, event_id, data: Dict):
+        self._api = api
+        self.event_id = event_id
+        self.timestamp = data.get("timestamp", None)
+        self.group_openid = data.get("group_openid", None)
+        self.bot_openid = data.get("bot_openid", None)
+        self.op_member_openid = data.get("op_member_openid", None)
+        self.allow_proactive_msg = data.get("allow_proactive_msg", None)
+        self.previous_allow_proactive_msg = data.get("previous_allow_proactive_msg", None)
+
+    def __repr__(self):
+        return str({items: str(getattr(self, items)) for items in self.__slots__ if not items.startswith("_")})
+
+
+class GroupBotRecvScopeChangeEvent:
+    """GROUP_BOT_RECV_SCOPE_CHANGE：机器人接收消息范围变更。"""
+
+    __slots__ = (
+        "_api",
+        "event_id",
+        "timestamp",
+        "group_openid",
+        "bot_openid",
+        "op_member_openid",
+        "recv_msg_setting",
+        "previous_recv_msg_setting",
+    )
+
+    def __init__(self, api: BotAPI, event_id, data: Dict):
+        self._api = api
+        self.event_id = event_id
+        self.timestamp = data.get("timestamp", None)
+        self.group_openid = data.get("group_openid", None)
+        self.bot_openid = data.get("bot_openid", None)
+        self.op_member_openid = data.get("op_member_openid", None)
+        self.recv_msg_setting = data.get("recv_msg_setting", None)
+        self.previous_recv_msg_setting = data.get("previous_recv_msg_setting", None)
+
+    def __repr__(self):
+        return str({items: str(getattr(self, items)) for items in self.__slots__ if not items.startswith("_")})
+
+
+class GroupMemberRoleChangeEvent:
+    """GROUP_MEMBER_ROLE_CHANGE：群成员角色变更。"""
+
+    __slots__ = (
+        "_api",
+        "event_id",
+        "timestamp",
+        "group_openid",
+        "member_openid",
+        "op_member_openid",
+        "member_role",
+        "previous_member_role",
+        "admin_permissions",
+    )
+
+    def __init__(self, api: BotAPI, event_id, data: Dict):
+        self._api = api
+        self.event_id = event_id
+        self.timestamp = data.get("timestamp", None)
+        self.group_openid = data.get("group_openid", None)
+        self.member_openid = data.get("member_openid", None)
+        self.op_member_openid = data.get("op_member_openid", None)
+        self.member_role = data.get("member_role", None)
+        self.previous_member_role = data.get("previous_member_role", None)
+        self.admin_permissions = list(data.get("admin_permissions") or [])
+
+    def __repr__(self):
+        return str({items: str(getattr(self, items)) for items in self.__slots__ if not items.startswith("_")})
+
+
+class GroupBotPermissionChangeEvent:
+    """GROUP_BOT_PERMISSION_CHANGE：机器人管理员权限变更。"""
+
+    __slots__ = (
+        "_api",
+        "event_id",
+        "timestamp",
+        "group_openid",
+        "bot_openid",
+        "op_member_openid",
+        "changes",
+    )
+
+    def __init__(self, api: BotAPI, event_id, data: Dict):
+        self._api = api
+        self.event_id = event_id
+        self.timestamp = data.get("timestamp", None)
+        self.group_openid = data.get("group_openid", None)
+        self.bot_openid = data.get("bot_openid", None)
+        self.op_member_openid = data.get("op_member_openid", None)
+        self.changes = list(data.get("changes") or [])
+
+    def __repr__(self):
+        return str({items: str(getattr(self, items)) for items in self.__slots__ if not items.startswith("_")})
+
+
 class GroupJoinRequestEvent:
     __slots__ = (
         "_api",

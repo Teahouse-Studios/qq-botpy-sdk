@@ -10,10 +10,17 @@ from typing import Any, Optional
 from .protocol.errors import (
     ApiError,
     BotPyError,
+    MessageAlreadyRecalledError,
+    MessageRecallError,
+    MessageRecalledByOtherError,
     MediaImageQuotaExceededError,
     RateLimitError,
+    RecallPermissionDeniedError,
+    RecallRetryableError,
+    RecallWindowExpiredError,
     TransportError,
     UploadDailyLimitExceededError,
+    recall_error_from_api_error,
 )
 
 
@@ -119,11 +126,18 @@ __all__ = (
     "ForbiddenError",
     "HttpErrorDict",
     "MethodNotAllowedError",
+    "MessageAlreadyRecalledError",
+    "MessageRecallError",
+    "MessageRecalledByOtherError",
     "MediaImageQuotaExceededError",
     "NotFoundError",
     "RateLimitError",
+    "RecallPermissionDeniedError",
+    "RecallRetryableError",
+    "RecallWindowExpiredError",
     "SequenceNumberError",
     "ServerError",
     "TransportError",
     "UploadDailyLimitExceededError",
+    "recall_error_from_api_error",
 )

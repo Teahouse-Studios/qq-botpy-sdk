@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 
 from .flags import Permission
 from .http import BotHttp, Route
+from .protocol.errors import ApiError, recall_error_from_api_error
 from .types import (
     guild,
     user,
@@ -902,6 +903,10 @@ class BotAPI:
         """
         撤回群消息。
         用于撤回机器人发送在当前群 group_openid 的消息 message_id，发送超出2分钟的消息不可撤回
+
+        失败时按平台错误码抛出 :class:`~botpy.protocol.MessageRecallError` 子类：
+        40062003 无权限、40064004 超出撤回时限、40064009 已被其他成员撤回、
+        40064010 已被本机器人撤回过、50065001 可稍后重试。
         Args:
           group_openid (str): 群聊的 openid
           message_id (str): 要撤回的消息的 ID。
@@ -914,10 +919,16 @@ class BotAPI:
             group_openid=group_openid,
             message_id=message_id,
         )
-        return await self._http.request(route)
+        try:
+            return await self._http.request(route)
+        except ApiError as exc:
+            mapped = recall_error_from_api_error(exc)
+            if mapped is exc:
+                raise
+            raise mapped from exc
 
     async def recall_c2c_message(self, openid: str, message_id: str) -> str:
-        """撤回机器人发送给 C2C 用户的消息。"""
+        """撤回机器人发送给 C2C 用户的消息；超出撤回时限等失败同样会抛出带错误码的撤回异常。"""
 
         route = Route(
             "DELETE",
@@ -925,7 +936,13 @@ class BotAPI:
             openid=openid,
             message_id=message_id,
         )
-        return await self._http.request(route)
+        try:
+            return await self._http.request(route)
+        except ApiError as exc:
+            mapped = recall_error_from_api_error(exc)
+            if mapped is exc:
+                raise
+            raise mapped from exc
 
     async def post_keyboard_message(
         self,
@@ -1899,6 +1916,56 @@ class BotAPI:
         route = Route("GET", "/v2/groups/{group_openid}/bot_state", group_openid=group_openid)
         return await self._http.request(route)
 
+    async def get_group_announces(
+        self,
+        group_openid: str,
+        *,
+        cursor: Optional[str] = None,
+        limit: Optional[int] = None,
+    ) -> group.GroupAnnouncementList:
+        """分页查询群公告列表（公告与入群须知合并，按时间倒序）。
+
+        入群须知仅在首页返回且排在最前；``next_cursor`` 为空表示没有更多。
+        ``cursor`` 为下一页游标，首页不传；``limit`` 为单页数量，默认 10，最大 50。
+        该接口可能需要平台白名单权限，无权限时平台返回 ``11253``。
+        """
+
+        if cursor is not None and not isinstance(cursor, str):
+            raise TypeError("cursor must be a string or None")
+        if limit is not None:
+            if not isinstance(limit, int) or isinstance(limit, bool):
+                raise TypeError("limit must be an integer or None")
+            if limit < 1 or limit > 50:
+                raise ValueError("limit must be between 1 and 50")
+        params: Dict[str, Any] = {}
+        if cursor is not None:
+            params["cursor"] = cursor
+        if limit is not None:
+            params["limit"] = limit
+        route = Route("GET", "/v2/groups/{group_openid}/announces", group_openid=group_openid)
+        return await self._http.request(route, params=params or None)
+
+    async def generate_url_link(self, callback_data: Optional[str] = None) -> group.ShareLink:
+        """生成带自定义参数的机器人分享链接，用于邀请用户添加机器人为好友。
+
+        Args:
+          callback_data (Optional[str]): 用户通过该链接添加机器人时回传给后台的数据，最长 32 字符。
+
+        Returns:
+          group.ShareLink: 响应体，链接位于 ``data["url"]``。
+        """
+
+        if callback_data is not None:
+            if not isinstance(callback_data, str):
+                raise TypeError("callback_data must be a string or None")
+            if len(callback_data) > 32:
+                raise ValueError("callback_data must be at most 32 characters")
+        payload: Dict[str, Any] = {}
+        if callback_data is not None:
+            payload["callback_data"] = callback_data
+        route = Route("POST", "/v2/generate_url_link")
+        return await self._http.request(route, json=payload)
+
     # 群成员管理
     async def get_group_members(
         self,
@@ -2297,7 +2364,8 @@ class BotAPI:
         注意:
         - 要求操作人在该群具有发送消息的权限。
         - 发送成功之后，会触发一个创建消息的事件。
-        - 被动回复消息有效期为 5 分钟
+        - 被动回复消息有效期为 60 分钟；每条群消息最多回复 5 次（机器人为群主/管理员时 50 次）
+        - 群消息的 msg_id 也可用于发送单聊消息，此时仍按群聊上限计数并与群内回复共用次数
         - 发送消息接口要求机器人接口需要链接到websocket gateway 上保持在线状态
 
         Args:
@@ -2367,7 +2435,8 @@ class BotAPI:
         注意:
         - 要求操作人具有发送消息的权限。
         - 发送成功之后，会触发一个创建消息的事件。
-        - 被动回复消息有效期为 5 分钟
+        - 被动回复消息有效期为 60 分钟；每条单聊消息最多回复 4 次
+        - 若 msg_id 来自群消息，则按群聊规则（5 次，机器人为群主/管理员时 50 次）计数并与群内回复共用次数
         - 发送消息接口要求机器人接口需要链接到websocket gateway 上保持在线状态
 
         Args:

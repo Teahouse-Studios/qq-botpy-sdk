@@ -1,3 +1,5 @@
+from typing import Any, Mapping, Optional
+
 from .api import BotAPI
 from .types import gateway
 
@@ -199,6 +201,9 @@ class BaseMessage:
         "timestamp",
         "event_id",
         "message_scene",
+        "message_type",
+        "ark_data",
+        "msg_elements",
     )
 
     def __init__(self, api: BotAPI, event_id, data: gateway.MessagePayload):
@@ -212,6 +217,35 @@ class BaseMessage:
         self.timestamp = data.get("timestamp", None)
         self.event_id = event_id
         self.message_scene = data.get("message_scene", None)
+        # 群聊/单聊消息类型：0 纯文本、3 结构化卡片、101 并行消息、102 聊天记录、103 引用消息
+        self.message_type = data.get("message_type", None)
+        # 结构化卡片（message_type=3）的数据，ark_type 位于其中
+        self.ark_data = data.get("ark_data", None)
+        # 被引用消息、合并转发内的消息元素；其中的 ARK 卡片可能是本帧真正的卡片
+        self.msg_elements = data.get("msg_elements") or []
+
+    @property
+    def ark_type(self) -> Optional[str]:
+        """当前消息所携带 ARK 卡片的类型（如 ``picture``、``tuwen``），没有则为 ``None``。
+
+        卡片可能位于顶层 ``ark_data``，也可能嵌套在引用消息的 ``msg_elements`` 中。
+        """
+
+        def _find(items: Any) -> Optional[str]:
+            if not isinstance(items, Mapping):
+                return None
+            ark_data = items.get("ark_data")
+            if isinstance(ark_data, Mapping):
+                value = ark_data.get("ark_type")
+                if isinstance(value, str) and value:
+                    return value
+            for element in items.get("msg_elements") or []:
+                found = _find(element)
+                if found is not None:
+                    return found
+            return None
+
+        return _find({"ark_data": self.ark_data, "msg_elements": self.msg_elements})
 
     def __repr__(self):
         return str({items: str(getattr(self, items)) for items in self.__slots__ if not items.startswith("_")})

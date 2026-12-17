@@ -14,7 +14,7 @@ client = botpy.Client(
     user_agent="my-bot/1.0",
     ssl=ssl_context,
     upload_cache=UploadCache(),
-    reply_limiter=ReplyLimiter(limit=4, ttl_seconds=3600),
+    reply_limiter=ReplyLimiter(group_limit=50, ttl_seconds=3600),  # 可选：群管理员上限 50 次
     on_message_sent=lambda ref_idx, meta: save_ref(ref_idx, meta),
     loguru_logger=logger,
     gateway_send_timeout=30.0,
@@ -67,8 +67,20 @@ HTTP 请求发出前抛出 `TransportError`；重试等待超时则保留此前�
 和 `is_wakeup=True`。
 
 `send_text()` 自动切分超过 5000 字符的文本。单段返回一个平台响应，多段返回响应列表。C2C 和群聊携带
-`message_id` 时会执行被动回复限制；超限后自动转主动发送。常规消息 POST 中，仅这类带 `msg_id` 的
-被动回复会对不确定的传输失败重试一次；主动消息不自动重试。
+`message_id` 时会执行被动回复限制；超限后自动转主动发送。被动回复有效期为 60 分钟：单聊每条消息
+最多 4 次；群聊每条消息默认 5 次，机器人开发者（机器人账号的管理员）为群主或管理员时可使用
+`ReplyLimiter(group_limit=50)` 提升至 50 次。群消息的 `msg_id` 也可用于单聊接口回复该群消息的发送者
+（要求是好友），此时仍按群规则计时并与其群内回复共用次数上限。常规消息 POST 中，仅这类带 `msg_id`
+的被动回复会对不确定的传输失败重试一次；主动消息不自动重试。
+
+消息对象的 `message_type`、`ark_data`、`ark_type` 与 `msg_elements` 字段说明见
+[事件监听](./事件监听.md#群与-c2c-公域事件的监听)。
+
+`recall_message()` 撤回群聊或 C2C 消息失败时，除 `ApiError` 外还会按平台错误码抛出具体子类：
+`RecallPermissionDeniedError`（40062003）、`RecallWindowExpiredError`（40064004）、
+`MessageRecalledByOtherError`（40064009）、`MessageAlreadyRecalledError`（40064010）与
+`RecallRetryableError`（50065001，可稍后重试）。这些异常可通过 `botpy.errors` 或
+`botpy.protocol.errors` 导入，原始 `ApiError` 保留在 `__cause__`；其他错误码仍抛出 `ApiError`。
 
 ## 媒体
 
@@ -224,6 +236,7 @@ info = await client.api.get_group_info(group_openid)
 bot_state = await client.api.get_group_bot_state(group_openid)
 members = await client.api.get_group_members(group_openid)
 member = await client.api.get_group_member(group_openid, member_openid)
+announces = await client.api.get_group_announces(group_openid, limit=20)
 blacklist = await client.api.get_group_member_blacklist(group_openid)
 requests = await client.api.get_group_join_requests(group_openid, limit=20)
 mute_setting = await client.api.get_group_mute_setting(group_openid)
@@ -232,6 +245,17 @@ strategies = await client.api.get_group_join_approval_strategies(limit=20)
 
 群信息、群成员管理、入群申请审批、成员禁言、自动审批策略和新增群事件的完整说明见
 [群管理 API 与事件](./GROUP_MANAGEMENT.md)。
+
+## 分享链接
+
+```python
+link = await client.api.generate_url_link(callback_data="invite_001")
+print(link["data"]["url"])
+```
+
+`generate_url_link(callback_data=None)` 调用 `POST /v2/generate_url_link`（50 QPS），生成邀请用户添加
+机器人为好友的分享链接。`callback_data` 可选，最长 32 字符，用户通过链接添加机器人时会透传给开发者。
+返回平台原始响应 `{"data": {"url": "..."}}`，类型为 `botpy.types.group.ShareLink`。
 
 ## 自定义菜单与指令面板
 

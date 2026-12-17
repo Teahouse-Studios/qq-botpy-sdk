@@ -120,6 +120,73 @@ class RateLimitError(ApiError):
     """请求被平台限流。"""
 
 
+class MessageRecallError(ApiError):
+    """撤回消息失败。``reason`` 提供稳定的失败原因分类。"""
+
+    reason = "recall_failed"
+
+
+class RecallPermissionDeniedError(MessageRecallError):
+    """无撤回权限（群聊错误码 40062003）：机器人不是群管理员，且消息不是自己发送的。"""
+
+    reason = "permission_denied"
+
+
+class RecallWindowExpiredError(MessageRecallError):
+    """已超出消息撤回时限（错误码 40064004）：消息发送超过 2 分钟。"""
+
+    reason = "window_expired"
+
+
+class MessageRecalledByOtherError(MessageRecallError):
+    """消息已被其他成员撤回（群聊错误码 40064009）。"""
+
+    reason = "recalled_by_other"
+
+
+class MessageAlreadyRecalledError(MessageRecallError):
+    """消息已被本机器人撤回过，无法重复撤回（群聊错误码 40064010）。"""
+
+    reason = "already_recalled_by_bot"
+
+
+class RecallRetryableError(MessageRecallError):
+    """平台侧消息撤回失败，可稍后重试（群聊错误码 50065001）。"""
+
+    reason = "retry_later"
+
+
+_RECALL_ERROR_TYPES = {
+    40062003: RecallPermissionDeniedError,
+    40064004: RecallWindowExpiredError,
+    40064009: MessageRecalledByOtherError,
+    40064010: MessageAlreadyRecalledError,
+    50065001: RecallRetryableError,
+}
+
+
+def recall_error_from_api_error(error: ApiError) -> ApiError:
+    """按平台错误码把撤回失败转换为具体的 :class:`MessageRecallError`。
+
+    未识别的错误码原样返回，调用方抛出的仍是原异常。
+    """
+
+    code = extract_exception_error_code(error)
+    error_type = _RECALL_ERROR_TYPES.get(code)
+    if error_type is None:
+        return error
+    return error_type(
+        error.message,
+        status=error.status,
+        code=code,
+        trace_id=error.trace_id,
+        method=error.method,
+        url=error.url,
+        response=error.response,
+        retry_after=error.retry_after,
+    )
+
+
 class TransportError(BotPyError):
     """网络连接、超时或传输层错误。"""
 

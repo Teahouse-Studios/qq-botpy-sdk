@@ -61,6 +61,13 @@ def normalize_inbound_message(event: RawEvent) -> Optional[InboundMessage]:
         author_id = _optional_string(author.get("id"))
 
     metadata = _message_metadata(data)
+    ark_data = data.get("ark_data")
+    if not isinstance(ark_data, Mapping):
+        ark_data = None
+    msg_elements = _parse_msg_elements(data.get("msg_elements"))
+    ark_type = _extract_ark_type(data)
+    if ark_type is not None:
+        metadata["ark_type"] = ark_type
     ref_msg_idx, msg_idx = _parse_reference_indices(data)
     if ref_msg_idx:
         metadata["ref_msg_idx"] = ref_msg_idx
@@ -87,7 +94,35 @@ def normalize_inbound_message(event: RawEvent) -> Optional[InboundMessage]:
         timestamp=_optional_string(data.get("timestamp")),
         raw=dict(data),
         metadata=metadata,
+        message_type=_optional_int(data.get("message_type")),
+        ark_type=ark_type,
+        ark_data=dict(ark_data) if ark_data is not None else None,
+        msg_elements=msg_elements,
     )
+
+
+def _parse_msg_elements(value: Any) -> list[Dict[str, Any]]:
+    if not isinstance(value, list):
+        return []
+    return [dict(item) for item in value if isinstance(item, Mapping)]
+
+
+def _extract_ark_type(data: Mapping[str, Any]) -> Optional[str]:
+    """从顶层或 ``msg_elements`` 嵌套的 ``ark_data`` 中读取 ``ark_type``。"""
+
+    ark_data = data.get("ark_data")
+    if isinstance(ark_data, Mapping):
+        value = ark_data.get("ark_type")
+        if isinstance(value, str) and value:
+            return value
+    elements = data.get("msg_elements")
+    if isinstance(elements, list):
+        for element in elements:
+            if isinstance(element, Mapping):
+                found = _extract_ark_type(element)
+                if found is not None:
+                    return found
+    return None
 
 
 def _parse_attachments(value: Any) -> list[InboundAttachment]:
@@ -117,6 +152,7 @@ def _parse_attachments(value: Any) -> list[InboundAttachment]:
 def _message_metadata(data: Mapping[str, Any]) -> Dict[str, Any]:
     keys = (
         "channel_id",
+        "ark_data",
         "guild_id",
         "group_openid",
         "message_reference",

@@ -1,4 +1,6 @@
-from typing import TypedDict, List
+from __future__ import annotations
+
+from typing import Any, Dict, List, Literal, TypedDict
 
 from .user import Member
 
@@ -17,6 +19,50 @@ class UserPayload(TypedDict):
 
 class MessageRefPayload(TypedDict):
     message_id: str
+
+
+ArkType = Literal[
+    "tuwen",  # 图文混排
+    "feed",  # 大图
+    "miniapp",  # 小程序
+    "map",  # 地图
+    "contact_card",  # 名片
+    "video_share",  # 视频分享
+    "music_together",  # 一起听歌
+    "picture",  # 图片
+]
+ARKType = ArkType
+
+
+class ARKData(TypedDict, total=False):
+    """ARK 结构化卡片数据；``ark_type`` 决定 ``fields`` 的模板字段。"""
+
+    prompt: str
+    ark_type: ArkType
+    ark_name: str
+    fields: Dict[str, Any]
+
+
+ArkData = ARKData
+
+
+class MsgElement(TypedDict, total=False):
+    """``msg_elements`` 中的一条消息元素（如被引用消息、合并转发内的消息）。"""
+
+    msg_idx: str
+    message_type: int
+    content: str
+    attachments: List[MessageAttachPayload]
+    ark_data: ARKData
+    msg_elements: List[MsgElement]
+
+
+class MessageExtras(TypedDict, total=False):
+    """群聊与单聊消息可能携带的结构化字段。"""
+
+    message_type: int
+    ark_data: ARKData
+    msg_elements: List[MsgElement]
 
 
 class MessageAttachPayload(TypedDict):
@@ -40,7 +86,7 @@ class WsUrlPayload(TypedDict):
     url: str
 
 
-class MessagePayload(TypedDict):
+class MessagePayload(MessageExtras, TypedDict):
     author: UserPayload
     channel_id: str
     content: str
@@ -55,7 +101,7 @@ class MessagePayload(TypedDict):
     timestamp: str
 
 
-class DirectMessagePayload(TypedDict):
+class DirectMessagePayload(MessageExtras, TypedDict):
     author: UserPayload
     channel_id: str
     content: str

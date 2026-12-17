@@ -41,6 +41,25 @@
 没有 `msg_id` 也没有 `event_id` 的消息即为主动消息，因此只有主动消息才会消耗 Bot 维度与
 单关系维度配额；被动回复只受接口级和「始终生效」配额约束。
 
+### 被动回复的时间与次数
+
+除平台请求限速外，SDK 的 `ReplyLimiter` 在发送前按 `msg_id` 约束被动回复有效期与次数：
+
+| 来源 | 默认有效期 | 默认次数上限 |
+| --- | --- | --- |
+| 单聊消息 | 60 分钟 | 4 次 |
+| 群聊消息 | 60 分钟 | 5 次 |
+| 群聊消息（机器人开发者为群主或管理员） | 60 分钟 | 50 次，需配置 `ReplyLimiter(group_limit=50)` |
+
+群消息的 `msg_id` 可用于单聊接口回复该群消息的发送者，此时有效期、次数都按群消息规则计算，
+并与该消息的群内回复共用同一个次数计数器。`Client` 会把入站消息的原始来源登记到 limiter，
+因此同一个 `msg_id` 无论发往群还是单聊都受同一上限约束。
+
+旧式 `ReplyLimiter(limit=N, ttl_seconds=...)` 仍可用，`limit` 会作为全局次数上限覆盖单聊与群聊默认值；
+不传 `limit` 时可用 `c2c_limit` / `group_limit` 调整两档，或直接使用
+`ReplyLimiter(group_limit=ADMIN_GROUP_REPLY_LIMIT)`。次数用尽或超过有效期后，`Client.send()`
+按原有行为转为主动消息重发（不再携带 `msg_id`/`msg_seq`）。
+
 ## 队列优先级
 
 同一通道内只有当前持有者能取令牌，其余请求排队。早期实现直接用 `asyncio.Lock`，而它是严格
@@ -167,7 +186,8 @@ SDK 在构造整流器时会打一条 INFO 日志说明当前档位，并在已�
 | `POST /v2/groups/{}/batch_remove_members` | 30 QPM | 30/60s |
 | `GET /v2/groups/{}/bot_state` | 30 QPM | 30/60s |
 | `POST /v2/groups/{}/files` | 50 QPS | 50/1s |
-| `GET /v2/groups/{}/info` | 30 QPM | 30/60s |
+| `GET /v2/groups/{}/announces` | 30 QPS | 30/1s |
+| `GET /v2/groups/{}/info` | 30 QPS（按 appid 维度） | 30/1s |
 | `GET /v2/groups/{}/join_request_list` | 30 QPM | 30/60s |
 | `GET /v2/groups/{}/member_blacklist` | 30 QPM | 30/60s |
 | `POST /v2/groups/{}/member_blacklist` | 60 QPM | 60/60s |

@@ -10,10 +10,17 @@ from .errors import (
     ApiError,
     AuthenticationError,
     BotPyError,
+    MessageAlreadyRecalledError,
+    MessageRecallError,
+    MessageRecalledByOtherError,
     MediaImageQuotaExceededError,
     RateLimitError,
+    RecallPermissionDeniedError,
+    RecallRetryableError,
+    RecallWindowExpiredError,
     TransportError,
     UploadDailyLimitExceededError,
+    recall_error_from_api_error,
 )
 from .events import normalize_inbound_message, parse_gateway_event
 from .http import ApiClient
@@ -75,7 +82,15 @@ from .media_utils import (
     is_video_file,
     parse_data_url,
 )
-from .reply import ReplyLimitResult, ReplyLimiter
+from .reply import (
+    ADMIN_GROUP_REPLY_LIMIT,
+    DEFAULT_C2C_REPLY_LIMIT,
+    DEFAULT_GROUP_REPLY_LIMIT,
+    DEFAULT_PASSIVE_REPLY_TTL_SECONDS,
+    ReplyLimitResult,
+    ReplyLimiter,
+    ReplyScope,
+)
 from .send_policy import (
     ACCEPTED_ERR_CODES,
     DEFAULT_BACKOFF_BASE,
@@ -116,6 +131,7 @@ from .transport import (
 
 __all__ = (
     "ACCEPTED_ERR_CODES",
+    "ADMIN_GROUP_REPLY_LIMIT",
     "ApiClient",
     "ApiError",
     "AiohttpWebhookServer",
@@ -131,6 +147,9 @@ __all__ = (
     "ChunkedUploadProgress",
     "CloseAction",
     "DEFAULT_BACKOFF_BASE",
+    "DEFAULT_C2C_REPLY_LIMIT",
+    "DEFAULT_GROUP_REPLY_LIMIT",
+    "DEFAULT_PASSIVE_REPLY_TTL_SECONDS",
     "DEFAULT_STREAM_THROTTLE_MS",
     "DEFAULT_TOTAL_TIMEOUT",
     "DOCUMENTED_MESSAGE_CODES",
@@ -159,7 +178,10 @@ __all__ = (
     "MediaImageUploadResult",
     "MediaSendResult",
     "MediaUrlResult",
+    "MessageAlreadyRecalledError",
     "MessageQuota",
+    "MessageRecallError",
+    "MessageRecalledByOtherError",
     "MessageSendPolicy",
     "MessageSendTimeoutError",
     "MessageType",
@@ -170,6 +192,9 @@ __all__ = (
     "RateLimitBudget",
     "RateLimitError",
     "RateLimiter",
+    "RecallPermissionDeniedError",
+    "RecallRetryableError",
+    "RecallWindowExpiredError",
     "RequestPriority",
     "RawEvent",
     "ReconnectPolicy",
@@ -178,6 +203,7 @@ __all__ = (
     "ReplyTarget",
     "ReplyLimitResult",
     "ReplyLimiter",
+    "ReplyScope",
     "SessionState",
     "SessionStore",
     "StreamSession",
@@ -233,5 +259,6 @@ __all__ = (
     "normalize_proxy",
     "parse_gateway_event",
     "sign_validation_response",
+    "recall_error_from_api_error",
     "verify_webhook_signature",
 )

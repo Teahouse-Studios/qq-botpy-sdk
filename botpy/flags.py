@@ -345,6 +345,10 @@ class Intents(BaseFlags):
         - :func:`on_group_msg_reject`                   // 群聊拒绝机器人主动消息
         - :func:`on_group_msg_receive`                  // 群聊接受机器人主动消息
         - :func:`on_group_join_request`                 // 用户申请加入群聊
+        - :func:`on_group_bot_proactive_msg_change`     // 机器人主动消息开关变更
+        - :func:`on_group_bot_recv_scope_change`        // 机器人接收消息范围变更
+        - :func:`on_group_member_role_change`           // 群成员角色变更
+        - :func:`on_group_bot_permission_change`        // 机器人管理员权限变更
         - :func:`on_friend_add`                         // 用户添加机器人
         - :func:`on_friend_del`                         // 用户删除机器人
         - :func:`on_c2c_msg_reject`                     // 用户拒绝机器人主动消息

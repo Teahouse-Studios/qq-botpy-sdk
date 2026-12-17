@@ -147,7 +147,10 @@ class Client:
           user_agent: HTTP 请求使用的 User-Agent。
           ssl: 传给 httpx/httpx-ws 的 SSLContext 或布尔值。
           upload_cache: 自定义媒体上传缓存；默认每个 Client 独享一份内存缓存。
-          reply_limiter: 自定义被动回复限制器；默认每条消息每小时最多 4 次。
+          reply_limiter: 自定义被动回复限制器。默认被动回复有效期 60 分钟：单聊每条消息最多 4 次，
+            群聊每条消息最多 5 次；机器人为群主/管理员时可传
+            ``ReplyLimiter(group_limit=ADMIN_GROUP_REPLY_LIMIT)`` 使用 50 次上限。
+            群消息的 msg_id 用于单聊回复时沿用群聊上限，并与群内回复共用次数。
           send_policy: 自定义消息发送失败策略；默认按平台 ``err_code`` 决定回退主动
             消息、换 ``msg_seq`` 重发或按 3/6/12/24 秒指数退避重发，总时长上限 60 秒。
             网络失败中「已发出但结果未知」的一类只有被动回复重发，主动消息默认不重发
@@ -427,7 +430,7 @@ class Client:
                 if limiter is None:
                     limiter = ReplyLimiter()
                     self._reply_limiter = limiter
-                limit_result = limiter.check(passive_message_id)
+                limit_result = limiter.check(passive_message_id, scope=target.scope)
                 if not limit_result.allowed:
                     _log.info(
                         "[botpy] 被动回复已转为主动消息: msg_id=%s reason=%s",
@@ -453,7 +456,7 @@ class Client:
                 next_sequence=lambda current: Client._next_reply_sequence(self, current.get("msg_id")),
             )
             if passive_message_id and payload.get("msg_id"):
-                self._reply_limiter.record(passive_message_id)
+                self._reply_limiter.record(passive_message_id, scope=target.scope)
             await Client._notify_message_sent(
                 self,
                 result,
@@ -1463,6 +1466,14 @@ class Client:
             self._schedule_event(self.on_interaction_context, "on_interaction_context", context)
         message = normalize_inbound_message(event)
         if message is not None:
+            if message.reply_target.scope in ("c2c", "group"):
+                limiter = getattr(self, "_reply_limiter", None)
+                if limiter is None:
+                    limiter = ReplyLimiter()
+                    self._reply_limiter = limiter
+                register = getattr(limiter, "register_message", None)
+                if callable(register):
+                    register(message.id, message.reply_target.scope)
             callback = getattr(self, "_run_message_pipeline", self.on_message)
             self._schedule_event(callback, "on_message", message)
 

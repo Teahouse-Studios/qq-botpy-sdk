@@ -2,7 +2,7 @@
 from enum import Enum
 from typing import List, Literal, TypedDict
 
-from .gateway import MessagePayload
+from .gateway import ARKData, ARKType, ArkData, ArkType, MessageExtras, MessagePayload, MsgElement  # noqa: F401
 from .inline import Keyboard, KeyboardContent
 
 

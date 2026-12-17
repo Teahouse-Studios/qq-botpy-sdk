@@ -194,7 +194,8 @@ DEFAULT_ROUTE_RULES: Dict[str, RouteRule] = {
     # -- 用户信息 -----------------------------------------------------------
     "GET /v2/users/{}/info": RouteRule((RateLimitBudget(10, 1.0),)),  # 10 QPS
     # -- 消息 ---------------------------------------------------------------
-    # 100 QPS（接口级）；被动回复 5 分钟 / 5 次；主动消息另有 Bot 与单群配额，
+    # 100 QPS（接口级）；被动回复 60 分钟（群聊每条消息默认 5 次，单聊 4 次）；
+    # 主动消息另有 Bot 与单群配额，
     # 具体档位由 ``certification`` 决定，见 PROACTIVE_BOT_BUDGETS。
     "POST /v2/groups/{}/messages": RouteRule(
         (RateLimitBudget(100, 1.0),),
@@ -237,8 +238,9 @@ DEFAULT_ROUTE_RULES: Dict[str, RouteRule] = {
     "POST /v2/users/{}/upload_part_finish": RouteRule((RateLimitBudget(10, 1.0),)),  # 10 QPS
     "POST /v2/generate_url_link": RouteRule((RateLimitBudget(50, 1.0),)),  # 50 QPS
     # -- 群管理 --------------------------------------------------------------
+    "GET /v2/groups/{}/announces": RouteRule((RateLimitBudget(30, 1.0),)),  # 30 QPS
     "GET /v2/groups/{}/bot_state": RouteRule((RateLimitBudget(30, 60.0),)),  # 30 QPM
-    "GET /v2/groups/{}/info": RouteRule((RateLimitBudget(30, 60.0),)),  # 30 QPM
+    "GET /v2/groups/{}/info": RouteRule((RateLimitBudget(30, 1.0),)),  # 30 QPS（按 appid）
     "GET /v2/groups/{}/members": RouteRule((RateLimitBudget(60, 60.0),)),  # 60 QPM
     "GET /v2/groups/{}/members/{}": RouteRule((RateLimitBudget(30, 60.0),)),  # 30 QPM
     "GET /v2/groups/{}/join_request_list": RouteRule((RateLimitBudget(30, 60.0),)),  # 30 QPM

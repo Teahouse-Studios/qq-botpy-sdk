@@ -628,8 +628,8 @@ class ClientSendIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
         await Client.send(client, target, content="hi")
 
-        # 实际发出的是主动消息，不能占用被动回复次数。
-        self.assertEqual(4, client._reply_limiter.check("inbound-4").remaining)
+        # 实际发出的是主动消息，不能占用被动回复次数；群聊默认上限为 5 次。
+        self.assertEqual(5, client._reply_limiter.check("inbound-4", scope="group").remaining)
         await client.close()
 
     async def test_passive_reply_is_recorded_on_success(self):
@@ -638,7 +638,7 @@ class ClientSendIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
         await Client.send(client, target, content="hi")
 
-        self.assertEqual(3, client._reply_limiter.check("inbound-5").remaining)
+        self.assertEqual(4, client._reply_limiter.check("inbound-5").remaining)
         await client.close()
 
     async def test_message_sent_hook_receives_final_payload(self):

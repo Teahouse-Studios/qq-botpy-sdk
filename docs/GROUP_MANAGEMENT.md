@@ -9,6 +9,7 @@
 | --- | --- |
 | `get_group_info()` | 获取群基本信息 |
 | `get_group_bot_state()` | 获取机器人群内状态 |
+| `get_group_announces()` | 分页查询群公告列表（含入群须知） |
 | `get_group_members()` | 分页获取群成员列表 |
 | `get_group_member()` | 获取群成员信息 |
 | `batch_remove_group_members()` | 批量移除群成员，可同时拉黑 |
@@ -34,16 +35,43 @@
 ```python
 info = await client.api.get_group_info(group_openid)
 print(info["group_name"], info["group_member_num"], info["group_tags"], info.get("union_group_openid"))
+print(info.get("owner_openid"), info.get("owner_union_openid"))
 
 state = await client.api.get_group_bot_state(group_openid)
 print(state["member_openid"], state["joined_at"], state["member_role"])
+for item in state.get("admin_permissions", []):
+    print(item["permission"], item["group_authorized"])
 ```
 
 `union_group_openid` 是群在第三方应用间的统一标识，仅在群绑定第三方应用时返回。
+`owner_openid` 是群主 openid；`owner_union_openid` 是群主在应用/开放平台下的统一标识（如有）。
 `joined_at` 为 RFC3339 时间字符串。`recv_msg_setting` 可能为 `all`、`only_mention`
 或 `mention_and_context`；`member_role` 可能为 `member`、`owner` 或 `admin`。
+`admin_permissions` 是机器人管理员权限项及群主授权状态，固定返回 3 项，`permission` 为
+`remove_member`、`recall_others_message` 或 `at_all_members`，`group_authorized` 表示群主是否授权。
 
-这两个接口的频率限制均为 30 QPM，且仅对具备白名单权限的机器人开放。无权限时平台可能返回错误码 `11253`。
+`get_group_info` 的频率限制为 30 QPS（按 appid 维度），`get_group_bot_state` 为 30 QPM，
+且仅对具备白名单权限的机器人开放。无权限时平台可能返回错误码 `11253`。
+
+## 群公告列表
+
+`get_group_announces(group_openid, *, cursor=None, limit=None)` 分页查询群公告与入群须知，
+频率限制 30 QPS。`limit` 默认 10、最大 50；`cursor` 首页不传或传空串，后续传上一页返回的
+`next_cursor`，为空串表示没有更多。仅白名单机器人可用，无权限时平台可能返回 `11253`。
+
+```python
+result = await client.api.get_group_announces(group_openid, limit=20)
+for item in result["announces"]:
+    print(item["type"], item["pinned"], item["publish_time"], item["content"])
+    print(item["publisher_openid"], item["publisher_name"], item["read_count"], item["images"])
+
+while result["next_cursor"]:
+    result = await client.api.get_group_announces(group_openid, cursor=result["next_cursor"], limit=20)
+```
+
+`announces` 按时间倒序合并公告与入群须知；入群须知（`type == "instruction"`）仅在首页出现且排在最前。
+`publish_time` 为 RFC3339 字符串；入群须知的 `pinned` 恒为 `false`、`read_count` 恒为 `0`。
+完整字段定义见 `botpy.types.group.GroupAnnouncement` 与 `GroupAnnouncementList`。
 
 ## 群成员管理
 
@@ -186,9 +214,20 @@ intents = botpy.Intents(public_messages=True, group_member_event=True)
 | `on_group_member_add` | `GroupMemberEvent` | `group_member_event` |
 | `on_group_member_remove` | `GroupMemberEvent` | `group_member_event` |
 | `on_group_join_request` | `GroupJoinRequestEvent` | `public_messages` |
+| `on_group_bot_proactive_msg_change` | `GroupBotProactiveMsgChangeEvent` | `public_messages` |
+| `on_group_bot_recv_scope_change` | `GroupBotRecvScopeChangeEvent` | `public_messages` |
+| `on_group_member_role_change` | `GroupMemberRoleChangeEvent` | `public_messages` |
+| `on_group_bot_permission_change` | `GroupBotPermissionChangeEvent` | `public_messages` |
 
 ```python
-from botpy.manage import GroupJoinRequestEvent, GroupMemberEvent
+from botpy.manage import (
+    GroupBotPermissionChangeEvent,
+    GroupBotProactiveMsgChangeEvent,
+    GroupBotRecvScopeChangeEvent,
+    GroupJoinRequestEvent,
+    GroupMemberEvent,
+    GroupMemberRoleChangeEvent,
+)
 
 
 class MyClient(botpy.Client):
@@ -200,7 +239,33 @@ class MyClient(botpy.Client):
             print("自动审批策略：", event.auto_approved["strategy_id"])
             return
         await event.approve()
+
+    async def on_group_bot_proactive_msg_change(self, event: GroupBotProactiveMsgChangeEvent):
+        print(event.event_id, event.group_openid, event.bot_openid, event.op_member_openid)
+        print(event.allow_proactive_msg, event.previous_allow_proactive_msg)
+
+    async def on_group_bot_recv_scope_change(self, event: GroupBotRecvScopeChangeEvent):
+        print(event.group_openid, event.bot_openid, event.op_member_openid)
+        print(event.recv_msg_setting, event.previous_recv_msg_setting)
+
+    async def on_group_member_role_change(self, event: GroupMemberRoleChangeEvent):
+        print(event.group_openid, event.member_openid, event.op_member_openid)
+        print(event.member_role, event.previous_member_role, event.admin_permissions)
+
+    async def on_group_bot_permission_change(self, event: GroupBotPermissionChangeEvent):
+        print(event.event_id, event.group_openid, event.bot_openid, event.op_member_openid)
+        for change in event.changes:
+            print(change.get("permission"), change.get("enabled"))
 ```
+
+四个新事件均需 `public_messages`（`GROUP_AND_C2C_EVENT`），事件对象带 `event_id` 与 `timestamp`：
+
+- `GROUP_BOT_PROACTIVE_MSG_CHANGE`：机器人主动消息开关变更，字段 `allow_proactive_msg`（当前是否接收主动推送）、`previous_allow_proactive_msg`（变更前状态）。
+- `GROUP_BOT_RECV_SCOPE_CHANGE`：机器人接收消息范围变更，字段 `recv_msg_setting` 与 `previous_recv_msg_setting`，取值为 `all` / `only_mention` / `mention_and_context`。
+- `GROUP_MEMBER_ROLE_CHANGE`：群成员角色变更，字段 `member_openid`、`member_role`、`previous_member_role`、`admin_permissions`（每项含 `permission`、`group_authorized`）及操作者 `op_member_openid`。
+- `GROUP_BOT_PERMISSION_CHANGE`：机器人管理员权限变更，`changes` 列表中每项含 `permission`（`remove_member` / `recall_others_message` / `at_all_members`）与 `enabled`。
+
+这些字段按平台当前返回原样保存在事件对象上，平台未返回时为 `None` 或空列表；SDK 不对枚举值做额外过滤。
 
 `GROUP_ADD_ROBOT`、`GROUP_DEL_ROBOT`、`GROUP_MEMBER_ADD`、`GROUP_MEMBER_REMOVE` 事件会在事件对象上提供
 `union_group_openid`（群绑定第三方应用时有效）。`GROUP_JOIN_REQUEST`、`GROUP_MSG_RECEIVE` 和
