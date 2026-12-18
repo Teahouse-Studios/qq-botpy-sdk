@@ -13,31 +13,31 @@ _log = logging.get_logger()
 
 class MyClient(botpy.Client):
     async def on_ready(self):
-        _log.info(f"robot 「{self.robot.name}」 on_ready!")
+        _log.info(f"机器人“{self.robot.name}”已就绪")
 
     async def on_c2c_message_create(self, message: C2CMessage):
-        file_url = ""  # 这里需要填写上传的资源Url
+        file_url = ""  # 填写待上传资源的 URL。
         uploadMedia = await message._api.post_c2c_file(
-            openid=message.author.user_openid, 
-            file_type=1, # 文件类型要对应上，具体支持的类型见方法说明
-            url=file_url # 文件Url
+            openid=message.author.user_openid,
+            file_type=1,  # 文件类型需要与资源匹配，支持的类型参见方法说明。
+            url=file_url  # 资源文件 URL。
         )
 
-        # 资源上传后，会得到Media，用于发送消息
+        # 上传完成后获取 Media 对象，用于发送富媒体消息。
         await message._api.post_c2c_message(
             openid=message.author.user_openid,
-            msg_type=7,  # 7表示富媒体类型
-            msg_id=message.id, 
+            msg_type=7,  # 7 表示富媒体消息类型。
+            msg_id=message.id,
             media=uploadMedia
         )
 
 
 if __name__ == "__main__":
-    # 通过预设置的类型，设置需要监听的事件通道
+    # 通过预设类型设置需要监听的事件通道。
     # intents = botpy.Intents.none()
     # intents.public_messages=True
 
-    # 通过kwargs，设置需要监听的事件通道
+    # 通过 kwargs 设置需要监听的事件通道。
     intents = botpy.Intents(public_messages=True)
     client = MyClient(intents=intents)
     client.run(appid=test_config["appid"], secret=test_config["secret"])

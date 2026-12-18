@@ -25,10 +25,10 @@ class MyClient(botpy.Client):
         _log.info("机器人被移除群聊：" + str(event))
 
     async def on_group_msg_reject(self, event: GroupManageEvent):
-        _log.info("群聊关闭机器人主动消息：" + str(event))
+        _log.info("群聊停用机器人主动消息：" + str(event))
 
     async def on_group_msg_receive(self, event: GroupManageEvent):
-        _log.info("群聊打开机器人主动消息：" + str(event))
+        _log.info("群聊启用机器人主动消息：" + str(event))
 
     async def on_group_member_add(self, event: GroupMemberEvent):
         _log.info("群成员加入：" + str(event))
@@ -38,17 +38,17 @@ class MyClient(botpy.Client):
 
     async def on_group_join_request(self, event: GroupJoinRequestEvent):
         _log.info("收到入群申请：" + str(event))
-        # 请按业务规则完成风控检查后再审批；以下仅演示事件对象的便捷方法。
+        # 实际业务中应先完成风控检查再审批，以下为事件对象的便捷调用示例。
         # await event.approve()
 
 
 if __name__ == "__main__":
-    # 通过预设置的类型，设置需要监听的事件通道
+    # 通过预设类型设置需要监听的事件通道。
     # intents = botpy.Intents.none()
     # intents.public_messages = True
     # intents.group_member_event = True
 
-    # 通过kwargs，设置需要监听的事件通道
+    # 通过 kwargs 设置需要监听的事件通道。
     intents = botpy.Intents(public_messages=True, group_member_event=True)
     client = MyClient(intents=intents)
     client.run(appid=test_config["appid"], secret=test_config["secret"])

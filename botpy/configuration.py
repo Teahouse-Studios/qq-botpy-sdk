@@ -1,14 +1,19 @@
 # -*- coding: utf-8 -*-
-"""声明式菜单、指令面板及其远端同步。"""
+"""声明式菜单、命令面板及其远端同步。"""
+
+from __future__ import annotations
 
 import asyncio
 import re
 from copy import deepcopy
 from dataclasses import dataclass
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
-from .api import BotAPI, _validate_menu, _validate_panel, _validate_panel_scope
+from ._api.validation import validate_menu, validate_panel, validate_panel_scope
 from .protocol.errors import BotPyError
+
+if TYPE_CHECKING:
+    from .api import BotAPI
 
 
 _PANEL_KEY_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
@@ -16,7 +21,7 @@ _PANEL_MARKER_RE = re.compile(r"^\[botpy:([A-Za-z0-9._-]{1,64})\](?:\s|$)")
 
 
 class ConfigurationSyncError(BotPyError):
-    """声明式配置无法安全地与远端状态协调。"""
+    """声明式配置无法与远端状态安全同步时抛出。"""
 
 
 @dataclass(frozen=True)
@@ -28,8 +33,6 @@ class ConfigurationSyncResult:
 
 
 class _MenuItemFactory:
-    """一级和二级菜单共用的声明式项工厂。"""
-
     @staticmethod
     def message(name: str, content: str) -> Dict[str, Any]:
         return {"type": "send_message", "name": name, "send_message": content}
@@ -40,10 +43,10 @@ class _MenuItemFactory:
 
 
 class Menu:
-    """一份 C2C 全局菜单声明。"""
+    """C2C 全局菜单的声明式配置。"""
 
     def __init__(self, *, items: Sequence[Mapping[str, Any]]):
-        data = _validate_menu({"items": deepcopy(list(items))})
+        data = validate_menu({"items": deepcopy(list(items))})
         self._validate_declared_items(data["items"])
         self._data = data
 
@@ -58,14 +61,14 @@ class Menu:
         for item in items:
             extra = set(item) - allowed[item["type"]]
             if extra:
-                raise ValueError(f"menu item contains fields invalid for type {item['type']!r}: {sorted(extra)}")
+                raise ValueError(f"菜单项包含类型 {item['type']!r} 不支持的字段：{sorted(extra)}")
             if item["type"] == "menu":
                 for sub_item in item["sub_menu_items"]:
                     sub_allowed = {"type", "name", sub_item["type"]}
                     extra = set(sub_item) - sub_allowed
                     if extra:
                         raise ValueError(
-                            f"submenu item contains fields invalid for type {sub_item['type']!r}: {sorted(extra)}"
+                            f"二级菜单项包含类型 {sub_item['type']!r} 不支持的字段：{sorted(extra)}"
                         )
 
     message = staticmethod(_MenuItemFactory.message)
@@ -86,7 +89,7 @@ class Menu:
 
     @classmethod
     def empty(cls) -> "Menu":
-        """显式声明清空远端菜单。"""
+        """明确声明清空远端菜单。"""
 
         return cls(items=[])
 
@@ -95,7 +98,7 @@ class Menu:
 
 
 class Panel:
-    """一块由 SDK 使用稳定 key 管理的指令面板声明。"""
+    """由 SDK 按固定 key 管理的命令面板声明。"""
 
     def __init__(
         self,
@@ -109,39 +112,39 @@ class Panel:
         remark: Optional[str] = None,
     ):
         if not isinstance(key, str) or not _PANEL_KEY_RE.fullmatch(key):
-            raise ValueError("panel key must contain 1-64 letters, digits, '.', '_', or '-'")
-        _validate_panel_scope(scope)
+            raise ValueError("面板 key 必须由 1 至 64 个字母、数字、'.'、'_' 或 '-' 组成")
+        validate_panel_scope(scope)
         if target_type not in {"all", "specific"}:
-            raise ValueError("target_type must be 'all' or 'specific'")
+            raise ValueError("target_type 必须为 'all' 或 'specific'")
         if not isinstance(remark, (str, type(None))):
-            raise TypeError("remark must be a string or None")
+            raise TypeError("remark 必须为字符串或 None")
 
         users = self._validate_targets(user_openids, "user_openids")
         groups = self._validate_targets(group_openids, "group_openids")
         if target_type == "all":
             if users is not None or groups is not None:
-                raise ValueError("target lists are not supported when target_type='all'")
+                raise ValueError("target_type 为 'all' 时不支持传入目标列表")
         elif scope == "c2c":
             if not users or groups is not None:
-                raise ValueError("specific c2c panels require only user_openids")
+                raise ValueError("指定生效对象的 C2C 命令面板仅允许提供 user_openids")
         elif scope == "group":
             if not groups or users is not None:
-                raise ValueError("specific group panels require only group_openids")
+                raise ValueError("指定生效对象的群聊命令面板仅允许提供 group_openids")
         else:
-            raise ValueError("specific panels are only supported for c2c and group scopes")
+            raise ValueError("指定生效对象的命令面板仅支持 c2c 和 group 场景")
 
         marker = f"[botpy:{key}]"
         managed_remark = marker if not remark else f"{marker} {remark}"
         if len(managed_remark) > 255:
-            raise ValueError("remark and the managed panel key must not exceed 255 characters")
-        panel_data = _validate_panel({"items": deepcopy(list(items)), "remark": managed_remark})
+            raise ValueError("remark 与由 SDK 管理的面板 key 标记的总长度不得超过 255 个字符")
+        panel_data = validate_panel({"items": deepcopy(list(items)), "remark": managed_remark})
         for item in panel_data["items"]:
             allowed = {"type", "name", "desc", "only_admin"}
             if item["type"] == "link":
                 allowed.add("link")
             extra = set(item) - allowed
             if extra:
-                raise ValueError(f"panel item contains fields invalid for type {item['type']!r}: {sorted(extra)}")
+                raise ValueError(f"面板项包含类型 {item['type']!r} 不支持的字段：{sorted(extra)}")
         self.key = key
         self.scope = scope
         self.target_type = target_type
@@ -155,16 +158,16 @@ class Panel:
         if values is None:
             return None
         if isinstance(values, (str, bytes, bytearray)) or not isinstance(values, Sequence):
-            raise TypeError(f"{name} must be a sequence")
+            raise TypeError(f"{name} 必须为序列类型")
         result = list(values)
         if not result:
-            raise ValueError(f"{name} must not be empty")
+            raise ValueError(f"{name} 不能为空")
         if len(result) > 1000:
-            raise ValueError(f"{name} supports at most 1000 items")
+            raise ValueError(f"{name} 最多支持 1000 个条目")
         if any(not isinstance(value, str) or not value for value in result):
-            raise ValueError(f"{name} must contain non-empty strings")
+            raise ValueError(f"{name} 必须包含非空字符串")
         if len(set(result)) != len(result):
-            raise ValueError(f"{name} must not contain duplicates")
+            raise ValueError(f"{name} 不得包含重复项")
         return result
 
     @staticmethod
@@ -211,28 +214,28 @@ def _canonical_menu(value: Any) -> Dict[str, Any]:
     if value is None:
         return {"items": []}
     if not isinstance(value, Mapping):
-        raise ConfigurationSyncError("remote menu response is malformed")
+        raise ConfigurationSyncError("远端菜单响应格式无效")
     items = value.get("items", [])
     if not isinstance(items, list):
-        raise ConfigurationSyncError("remote menu items are malformed")
+        raise ConfigurationSyncError("远端菜单的 items 字段格式无效")
     result = []
     for raw in items:
         if not isinstance(raw, Mapping):
-            raise ConfigurationSyncError("remote menu item is malformed")
+            raise ConfigurationSyncError("远端菜单项格式无效")
         item_type = raw.get("type")
         name = raw.get("name")
         if not isinstance(name, str) or not name:
-            raise ConfigurationSyncError("remote menu item name is malformed")
+            raise ConfigurationSyncError("远端菜单项的 name 字段格式无效")
         item = {"type": item_type, "name": name}
         if item_type == "send_message":
             content = raw.get("send_message")
             if not isinstance(content, str) or not content:
-                raise ConfigurationSyncError("remote send_message item is malformed")
+                raise ConfigurationSyncError("远端 send_message 菜单项格式无效")
             item["send_message"] = content
         elif item_type == "link":
             link = raw.get("link")
             if not isinstance(link, str) or not link:
-                raise ConfigurationSyncError("remote link menu item is malformed")
+                raise ConfigurationSyncError("远端 link 菜单项格式无效")
             item["link"] = link
         elif item_type == "switch":
             switch = raw.get("switch")
@@ -242,7 +245,7 @@ def _canonical_menu(value: Any) -> Dict[str, Any]:
                 or not switch.get("switch_id")
                 or not isinstance(switch.get("default"), bool)
             ):
-                raise ConfigurationSyncError("remote switch menu item is malformed")
+                raise ConfigurationSyncError("远端 switch 菜单项格式无效")
             item["switch"] = {
                 "switch_id": switch["switch_id"],
                 "default": switch["default"],
@@ -250,10 +253,10 @@ def _canonical_menu(value: Any) -> Dict[str, Any]:
         elif item_type == "menu":
             sub_items = raw.get("sub_menu_items", [])
             if not isinstance(sub_items, list) or any(not isinstance(sub, Mapping) for sub in sub_items):
-                raise ConfigurationSyncError("remote submenu items are malformed")
+                raise ConfigurationSyncError("远端二级菜单列表格式无效")
             item["sub_menu_items"] = [_canonical_sub_menu_item(sub) for sub in sub_items]
         else:
-            raise ConfigurationSyncError("remote menu item type is malformed")
+            raise ConfigurationSyncError("远端菜单项的 type 字段格式无效")
         result.append(item)
     return {"items": result}
 
@@ -262,44 +265,44 @@ def _canonical_sub_menu_item(value: Mapping[str, Any]) -> Dict[str, Any]:
     item_type = value.get("type")
     name = value.get("name")
     if not isinstance(name, str) or not name or item_type not in {"send_message", "link"}:
-        raise ConfigurationSyncError("remote submenu item is malformed")
+        raise ConfigurationSyncError("远端二级菜单项格式无效")
     result = {"type": item_type, "name": name}
     field = "send_message" if item_type == "send_message" else "link"
     content = value.get(field)
     if not isinstance(content, str) or not content:
-        raise ConfigurationSyncError("remote submenu item content is malformed")
+        raise ConfigurationSyncError("远端二级菜单项的内容格式无效")
     result[field] = content
     return result
 
 
 def _canonical_panel(value: Any) -> Dict[str, Any]:
     if not isinstance(value, Mapping):
-        raise ConfigurationSyncError("remote panel response is malformed")
+        raise ConfigurationSyncError("远端命令面板响应格式无效")
     items = value.get("items", [])
     if not isinstance(items, list):
-        raise ConfigurationSyncError("remote panel items are malformed")
+        raise ConfigurationSyncError("远端命令面板的 items 字段格式无效")
     result_items = []
     for raw in items:
         if not isinstance(raw, Mapping):
-            raise ConfigurationSyncError("remote panel item is malformed")
+            raise ConfigurationSyncError("远端命令面板项格式无效")
         item_type = raw.get("type")
         name = raw.get("name")
         if item_type not in {"command", "link"} or not isinstance(name, str) or not name:
-            raise ConfigurationSyncError("remote panel item is malformed")
+            raise ConfigurationSyncError("远端命令面板项格式无效")
         item = {
             "type": item_type,
             "name": name,
             "only_admin": raw.get("only_admin", False),
         }
         if not isinstance(item["only_admin"], bool):
-            raise ConfigurationSyncError("remote panel only_admin is malformed")
+            raise ConfigurationSyncError("远端命令面板项的 only_admin 字段格式无效")
         if "desc" in raw:
             if not isinstance(raw.get("desc"), str):
-                raise ConfigurationSyncError("remote panel desc is malformed")
+                raise ConfigurationSyncError("远端命令面板项的 desc 字段格式无效")
             item["desc"] = raw["desc"]
         if item_type == "link":
             if not isinstance(raw.get("link"), str) or not raw.get("link"):
-                raise ConfigurationSyncError("remote panel link is malformed")
+                raise ConfigurationSyncError("远端命令面板项的 link 字段格式无效")
             item["link"] = raw["link"]
         result_items.append(item)
     return {"items": result_items, "remark": value.get("remark", "")}
@@ -311,19 +314,19 @@ def _chunks(values: Sequence[str], size: int = 20) -> Iterable[List[str]]:
 
 
 class ConfigurationManager:
-    """将 Client 声明的 Menu 和 Panel 非破坏性同步到平台。"""
+    """将 Client 声明的 Menu 和 Panel 非破坏性地同步至平台。"""
 
     def __init__(self, api: BotAPI, *, menu: Optional[Menu] = None, panels: Sequence[Panel] = ()):
         if menu is not None and not isinstance(menu, Menu):
-            raise TypeError("menu must be a Menu or None")
+            raise TypeError("menu 必须为 Menu 实例或 None")
         panel_list = tuple(panels)
         if any(not isinstance(panel, Panel) for panel in panel_list):
-            raise TypeError("panels must contain Panel instances")
+            raise TypeError("panels 必须全部为 Panel 实例")
         if len(panel_list) > 20:
-            raise ValueError("a bot supports at most 20 declared panels")
+            raise ValueError("单个机器人最多支持声明 20 个命令面板")
         keys = [panel.key for panel in panel_list]
         if len(set(keys)) != len(keys):
-            raise ValueError("panel keys must be unique")
+            raise ValueError("命令面板的 key 必须唯一")
         self.api = api
         self.menu = menu
         self.panels = panel_list
@@ -344,7 +347,7 @@ class ConfigurationManager:
         return self._task_lock
 
     async def sync(self) -> ConfigurationSyncResult:
-        """同步全部声明；同一进程中的并发调用共享同一个同步任务。"""
+        """同步全部声明配置。同一进程中的并发调用共享同一个同步任务。"""
 
         lock = self._get_task_lock()
         async with lock:
@@ -364,7 +367,7 @@ class ConfigurationManager:
                         self._sync_task = None
 
     async def close(self) -> None:
-        """取消并等待仍在运行的配置同步。"""
+        """取消并等待仍在运行的配置同步任务。"""
 
         lock = self._get_task_lock()
         async with lock:
@@ -386,7 +389,7 @@ class ConfigurationManager:
     async def _sync_menu(self) -> bool:
         response = await self.api.get_menu()
         if not isinstance(response, Mapping):
-            raise ConfigurationSyncError("remote menu response is malformed")
+            raise ConfigurationSyncError("远端菜单响应格式无效")
         remote = _canonical_menu(response.get("menu"))
         desired = _canonical_menu(self.menu.to_dict())
         self.menu_snapshot = deepcopy(remote)
@@ -401,30 +404,30 @@ class ConfigurationManager:
 
     async def _fetch_panels(self) -> List[Mapping[str, Any]]:
         records: List[Mapping[str, Any]] = []
-        # key 在机器人维度唯一；读取全部场景才能发现被错误移动或重复的受管面板。
+        # key 在机器人维度唯一，需要读取全部场景以发现被误移动或重复的由 SDK 管理的面板。
         for scope in ("c2c", "group", "channel", "dm"):
             cursor: Optional[str] = None
             seen = set()
             while True:
                 response = await self.api.get_panels(scope, cursor=cursor, limit=50)
                 if not isinstance(response, Mapping):
-                    raise ConfigurationSyncError("remote panel list response is malformed")
+                    raise ConfigurationSyncError("远端命令面板列表响应格式无效")
                 is_end = response.get("is_end")
                 if not isinstance(is_end, bool):
-                    raise ConfigurationSyncError("remote panel list is_end is malformed")
+                    raise ConfigurationSyncError("远端命令面板列表响应的 is_end 字段格式无效")
                 page_records = response.get("records", [])
                 if not isinstance(page_records, list):
-                    raise ConfigurationSyncError("remote panel list records are malformed")
+                    raise ConfigurationSyncError("远端命令面板列表响应的 records 字段格式无效")
                 if any(not isinstance(record, Mapping) for record in page_records):
-                    raise ConfigurationSyncError("remote panel record is malformed")
+                    raise ConfigurationSyncError("远端命令面板记录格式无效")
                 records.extend(page_records)
                 if is_end:
                     break
                 next_cursor = response.get("next_cursor")
                 if not isinstance(next_cursor, str) or next_cursor in seen:
-                    raise ConfigurationSyncError("remote panel cursor is malformed")
+                    raise ConfigurationSyncError("远端命令面板列表响应的 cursor 格式无效或重复")
                 if not next_cursor:
-                    raise ConfigurationSyncError("remote panel cursor is missing before the final page")
+                    raise ConfigurationSyncError("远端命令面板列表在末页前缺少有效 cursor")
                 seen.add(next_cursor)
                 cursor = next_cursor
         return records
@@ -442,7 +445,7 @@ class ConfigurationManager:
         for declaration in self.panels:
             matches = managed.get(declaration.key, [])
             if len(matches) > 1:
-                raise ConfigurationSyncError(f"multiple remote panels use managed key {declaration.key!r}")
+                raise ConfigurationSyncError(f"多个远端命令面板使用了相同的管理 key {declaration.key!r}")
             if not matches:
                 missing += 1
                 plans.append((declaration, None, False, ()))
@@ -451,10 +454,10 @@ class ConfigurationManager:
             record = matches[0]
             panel_id = record.get("panel_id")
             if not isinstance(panel_id, str) or not panel_id:
-                raise ConfigurationSyncError("managed panel is missing panel_id")
+                raise ConfigurationSyncError("由 SDK 管理的命令面板缺少 panel_id")
             if record.get("scope") != declaration.scope or record.get("target_type", "all") != declaration.target_type:
                 raise ConfigurationSyncError(
-                    f"managed panel {declaration.key!r} cannot change scope or target_type in place"
+                    f"由 SDK 管理的命令面板 {declaration.key!r} 无法就地修改 scope 或 target_type"
                 )
             desired_panel = _canonical_panel(declaration.to_dict())
             remote_panel = _canonical_panel(record.get("panel"))
@@ -467,14 +470,12 @@ class ConfigurationManager:
         for record in records:
             panel_id = record.get("panel_id")
             if not isinstance(panel_id, str) or not panel_id:
-                raise ConfigurationSyncError("remote panel record is missing panel_id")
+                raise ConfigurationSyncError("远端命令面板记录缺少 panel_id")
             panel_ids.append(panel_id)
         if len(set(panel_ids)) != len(panel_ids):
-            raise ConfigurationSyncError("remote panel list contains duplicate panel_id values")
+            raise ConfigurationSyncError("远端命令面板列表包含重复的 panel_id")
         if len(panel_ids) + missing > 20:
-            raise ConfigurationSyncError(
-                "declared panels would exceed the platform limit of 20; remove remote panels first"
-            )
+            raise ConfigurationSyncError("声明的命令面板数量将超过平台上限 20，请先删除多余的远端命令面板")
 
         created = updated = targets_changed = 0
         for declaration, panel_id, needs_update, target_changes in plans:
@@ -505,7 +506,7 @@ class ConfigurationManager:
             group_openids=groups[:20] or None,
         )
         if not isinstance(response, Mapping) or not isinstance(response.get("panel_id"), str):
-            raise ConfigurationSyncError("create panel response is missing panel_id")
+            raise ConfigurationSyncError("创建命令面板响应缺少 panel_id")
         panel_id = response["panel_id"]
         for batch in _chunks(users[20:]):
             await self.api.update_panel_targets(panel_id, op="add", user_openids=batch)
@@ -520,12 +521,12 @@ class ConfigurationManager:
     ) -> Tuple[Tuple[str, str, List[str]], ...]:
         detail = await self.api.get_panel(panel_id)
         if not isinstance(detail, Mapping):
-            raise ConfigurationSyncError("remote panel detail response is malformed")
+            raise ConfigurationSyncError("远端命令面板详情响应格式无效")
         field = "user_openids" if declaration.scope == "c2c" else "group_openids"
         desired = set(getattr(declaration, field))
         raw_current = detail.get(field, [])
         if not isinstance(raw_current, list) or any(not isinstance(value, str) for value in raw_current):
-            raise ConfigurationSyncError(f"remote {field} response is malformed")
+            raise ConfigurationSyncError(f"远端命令面板详情响应的 {field} 字段格式无效")
         current = set(raw_current)
         return tuple(
             (op, field, values)

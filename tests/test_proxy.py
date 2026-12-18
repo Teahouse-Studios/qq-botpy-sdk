@@ -59,7 +59,7 @@ class DummyConnection:
 
 
 class RecordingAsyncClient:
-    """记录 httpx.AsyncClient 构造参数的替身。"""
+    """记录 httpx.AsyncClient 构造参数的模拟客户端。"""
 
     instances = []
 
@@ -328,7 +328,7 @@ class _AsyncContext:
 
 
 class ProxyEndToEndTests(unittest.IsolatedAsyncioTestCase):
-    """用一个真实的本地回环代理验证请求确实经由代理转发。"""
+    """使用真实本机回环代理验证请求确实通过代理转发。"""
 
     async def _start_proxy(self, payload=None):
         received = []

@@ -1,11 +1,14 @@
 import asyncio
-import inspect
-import time
-from collections import defaultdict, deque
+from collections import OrderedDict, deque
 from dataclasses import dataclass, field, replace
+import time
 from typing import Any, Callable, Deque, Dict, Literal, Optional
 
+from .._internal.async_utils import maybe_await
 from .base import Middleware, MiddlewareContext
+
+# 滑动窗口频率限制器每个层级默认最多跟踪的独立键数量。
+DEFAULT_RATE_LIMIT_MAX_KEYS = 10_000
 
 
 @dataclass(frozen=True)
@@ -15,27 +18,43 @@ class RateLimitTier:
 
     def __post_init__(self) -> None:
         if self.max_requests < 1:
-            raise ValueError("max_requests must be positive")
+            raise ValueError("max_requests 必须大于 0")
         if self.window_seconds <= 0:
-            raise ValueError("window_seconds must be positive")
+            raise ValueError("window_seconds 必须大于 0")
 
 
 class _SlidingWindow:
-    def __init__(self, tier: RateLimitTier) -> None:
+    def __init__(self, tier: RateLimitTier, *, max_keys: int = DEFAULT_RATE_LIMIT_MAX_KEYS) -> None:
+        if isinstance(max_keys, bool) or not isinstance(max_keys, int) or max_keys < 1:
+            raise ValueError("max_keys 必须为正整数")
         self.tier = tier
-        self.buckets: Dict[str, Deque[float]] = defaultdict(deque)
+        self.max_keys = max_keys
+        self.buckets: "OrderedDict[str, Deque[float]]" = OrderedDict()
 
     def check(self, key: str) -> bool:
         now = time.monotonic()
-        bucket = self.buckets[key]
-        while bucket and now - bucket[0] > self.tier.window_seconds:
-            bucket.popleft()
-        if not bucket:
-            self.buckets.pop(key, None)
-            bucket = self.buckets[key]
-        if len(bucket) >= self.tier.max_requests:
-            return False
-        bucket.append(now)
+        window = self.tier.window_seconds
+
+        # 按最近放行时间从队首均摊淘汰已完全过期的键，避免历史 ID 常驻内存。
+        while self.buckets:
+            _oldest_key, oldest_bucket = next(iter(self.buckets.items()))
+            if oldest_bucket and now - oldest_bucket[-1] <= window:
+                break
+            self.buckets.popitem(last=False)
+
+        bucket = self.buckets.get(key)
+        if bucket is not None:
+            while bucket and now - bucket[0] > window:
+                bucket.popleft()
+            if len(bucket) >= self.tier.max_requests:
+                return False
+            bucket.append(now)
+            self.buckets.move_to_end(key)
+            return True
+
+        while len(self.buckets) >= self.max_keys:
+            self.buckets.popitem(last=False)
+        self.buckets[key] = deque((now,))
         return True
 
 
@@ -45,12 +64,15 @@ def rate_limiter(
     per_group: Optional[RateLimitTier] = None,
     global_limit: Optional[RateLimitTier] = None,
     on_limit: Optional[Callable[[MiddlewareContext, str], Any]] = None,
+    max_keys: int = DEFAULT_RATE_LIMIT_MAX_KEYS,
 ) -> Middleware:
-    """基于滑动窗口提供发送者、会话和全局三级限流。"""
+    """基于滑动窗口提供发送者、会话与全局 3 级频率限制。"""
 
-    sender_window = _SlidingWindow(per_sender) if per_sender else None
-    group_window = _SlidingWindow(per_group) if per_group else None
-    global_window = _SlidingWindow(global_limit) if global_limit else None
+    if isinstance(max_keys, bool) or not isinstance(max_keys, int) or max_keys < 1:
+        raise ValueError("max_keys 必须为正整数")
+    sender_window = _SlidingWindow(per_sender, max_keys=max_keys) if per_sender else None
+    group_window = _SlidingWindow(per_group, max_keys=max_keys) if per_group else None
+    global_window = _SlidingWindow(global_limit, max_keys=1) if global_limit else None
 
     async def middleware(context: MiddlewareContext, next_call) -> None:
         sender_id = context.message.author_id or ""
@@ -64,7 +86,7 @@ def rate_limiter(
         for name, window, key in checks:
             if window is not None and not window.check(key):
                 if on_limit is not None:
-                    await _maybe_await(on_limit(context, name))
+                    await maybe_await(on_limit(context, name))
                 context.stop(f"rate-limit:{name}")
                 return
         await next_call()
@@ -79,6 +101,7 @@ ConcurrencyStrategy = Literal["queue", "drop", "abort", "merge"]
 class _Waiter:
     context: MiddlewareContext
     future: asyncio.Future
+    granted: bool = False
 
 
 @dataclass
@@ -98,14 +121,14 @@ def concurrency_guard(
     on_merge: Optional[Callable[[list[MiddlewareContext]], MiddlewareContext]] = None,
     urgent_predicate: Optional[Callable[[MiddlewareContext], bool]] = None,
 ) -> Middleware:
-    """按 ReplyTarget 串行处理消息，支持排队、丢弃、中止和合并策略。"""
+    """按 ``ReplyTarget`` 串行处理消息，支持排队、丢弃、中止和合并策略。"""
 
     if strategy not in ("queue", "drop", "abort", "merge"):
-        raise ValueError("unknown concurrency strategy")
+        raise ValueError(f"未知的并发策略：{strategy}")
     if max_queue < 0:
-        raise ValueError("max_queue must be non-negative")
+        raise ValueError("max_queue 必须大于或等于 0")
     if max_processing_seconds < 0:
-        raise ValueError("max_processing_seconds must be non-negative")
+        raise ValueError("max_processing_seconds 必须大于或等于 0")
 
     states: Dict[str, _TargetState] = {}
 
@@ -115,11 +138,14 @@ def concurrency_guard(
 
         if state.busy:
             disposition = await _handle_busy(
+                states,
+                key,
                 state,
                 context,
                 strategy,
                 max_queue,
                 on_drop,
+                on_merge,
                 urgent_predicate,
             )
             if disposition == "skip":
@@ -147,11 +173,14 @@ def concurrency_guard(
 
 
 async def _handle_busy(
+    states: Dict[str, _TargetState],
+    key: str,
     state: _TargetState,
     context: MiddlewareContext,
     strategy: ConcurrencyStrategy,
     max_queue: int,
     on_drop,
+    on_merge,
     urgent_predicate,
 ) -> Literal["owner", "parallel", "skip"]:
     if strategy == "drop":
@@ -185,11 +214,15 @@ async def _handle_busy(
     target_queue.append(waiter)
     try:
         return "owner" if bool(await future) else "skip"
-    except asyncio.CancelledError:
-        try:
-            target_queue.remove(waiter)
-        except ValueError:
-            pass
+    except BaseException:
+        # 若等待协程在获得执行权后、恢复执行前被取消，必须立即移交所有权以防止目标永久死锁。
+        if waiter.granted:
+            _release_next(states, key, state, strategy, on_merge)
+        else:
+            try:
+                target_queue.remove(waiter)
+            except ValueError:
+                pass
         raise
 
 
@@ -201,25 +234,29 @@ def _release_next(
     on_merge,
 ) -> None:
     if strategy == "merge" and state.merge_buffer:
-        batch = state.merge_buffer[:]
+        batch = [waiter for waiter in state.merge_buffer if not waiter.future.done()]
         state.merge_buffer.clear()
-        contexts = [waiter.context for waiter in batch]
-        try:
-            survivor = on_merge(contexts) if on_merge is not None else _default_merge(contexts)
-        except Exception as exc:
-            contexts[0].log.error("[botpy] 合并并发消息失败: %s", exc)
-            survivor = _default_merge(contexts)
-        if survivor not in contexts:
-            survivor = contexts[0]
-        for waiter in batch:
-            if not waiter.future.done():
-                waiter.future.set_result(waiter.context is survivor)
-        state.busy = True
-        return
+        if batch:
+            contexts = [waiter.context for waiter in batch]
+            try:
+                survivor = on_merge(contexts) if on_merge is not None else _default_merge(contexts)
+            except Exception as exc:
+                contexts[0].log.error("[botpy] 合并并发消息失败：%s", exc)
+                survivor = _default_merge(contexts)
+            if survivor not in contexts:
+                survivor = contexts[0]
+            for waiter in batch:
+                is_survivor = waiter.context is survivor
+                if is_survivor:
+                    waiter.granted = True
+                waiter.future.set_result(is_survivor)
+            state.busy = True
+            return
 
     while state.queue:
         waiter = state.queue.popleft()
         if not waiter.future.done():
+            waiter.granted = True
             waiter.future.set_result(True)
             state.busy = True
             return
@@ -233,9 +270,7 @@ def _default_merge(contexts: list[MiddlewareContext]) -> MiddlewareContext:
     if content_contexts:
         content = "\n".join(context.message.content for context in content_contexts)
         attachments = [
-            attachment
-            for context in content_contexts
-            for attachment in context.message.attachments
+            attachment for context in content_contexts for attachment in context.message.attachments
         ]
         first.message = replace(first.message, content=content, attachments=attachments)
     return first
@@ -243,9 +278,5 @@ def _default_merge(contexts: list[MiddlewareContext]) -> MiddlewareContext:
 
 async def _drop(context: MiddlewareContext, callback, reason: str) -> None:
     if callback is not None:
-        await _maybe_await(callback(context))
+        await maybe_await(callback(context))
     context.stop(reason)
-
-
-async def _maybe_await(value: Any) -> Any:
-    return await value if inspect.isawaitable(value) else value

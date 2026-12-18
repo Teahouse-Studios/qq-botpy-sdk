@@ -1,7 +1,7 @@
 """HTTP 代理配置的解析、校验与安全描述。
 
-框架的 REST API、access token 和 Gateway WebSocket 都基于 httpx，因此统一把用户配置
-归一化为 :class:`httpx.Proxy`。代理地址允许携带用户名和密码，日志中只会保留用户名。
+框架的 REST API、访问令牌请求和 Gateway WebSocket 均基于 httpx，因此统一将代理配置
+规范化为 :class:`httpx.Proxy`。代理地址支持携带用户名和密码，日志中仅保留用户名。
 """
 
 import importlib.util
@@ -9,21 +9,21 @@ from typing import Optional, Union
 
 import httpx
 
-#: 框架允许的代理协议；``socks5``/``socks5h`` 需要额外安装 ``socksio``。
+# 框架支持的代理协议，使用 `socks5` 或 `socks5h` 需要额外安装 `socksio`。
 PROXY_SCHEMES = ("http", "https", "socks5", "socks5h")
 SOCKS_PROXY_SCHEMES = ("socks5", "socks5h")
 
-#: ``proxy`` 参数接受的类型。
+# `proxy` 参数接受的配置类型。
 ProxyConfig = Union[str, httpx.Proxy, httpx.URL]
 
 
 def normalize_proxy(value: Optional[ProxyConfig]) -> Optional[httpx.Proxy]:
-    """把 ``proxy`` 配置归一化为 :class:`httpx.Proxy`。
+    """将 ``proxy`` 配置规范化为 :class:`httpx.Proxy`。
 
-    ``None`` 和空白字符串表示不使用代理；字符串必须是带主机名的
-    ``http``/``https``/``socks5``/``socks5h`` URL；也可以直接传入已经构造好的
-    ``httpx.Proxy`` 或 ``httpx.URL``。校验失败会抛出 :class:`ValueError`，
-    类型不支持则抛出 :class:`TypeError`。
+    ``None`` 和空白字符串表示不使用代理。字符串必须为带主机名的
+    ``http``、``https``、``socks5`` 或 ``socks5h`` URL，也可以直接传入已构造的
+    ``httpx.Proxy`` 或 ``httpx.URL``。校验失败时抛出 :class:`ValueError`，
+    类型不支持时抛出 :class:`TypeError`。
     """
 
     if value is None:
@@ -33,28 +33,28 @@ def normalize_proxy(value: Optional[ProxyConfig]) -> Optional[httpx.Proxy]:
         if not candidate:
             return None
         if _has_invalid_characters(candidate):
-            raise ValueError("proxy URL must not contain control characters or whitespace")
+            raise ValueError("代理 URL 不得包含控制字符或空白字符")
         try:
             proxy = httpx.Proxy(candidate)
         except (ValueError, httpx.InvalidURL) as exc:
-            raise ValueError(f"invalid proxy URL: {value!r} ({exc})") from exc
+            raise ValueError(f"代理 URL 无效：{value!r}（{exc}）") from exc
     elif isinstance(value, httpx.Proxy):
-        # 已经是 httpx.Proxy 时保留其 auth/headers/ssl_context 配置。
+        # 已是 `httpx.Proxy` 时保留原有的 auth、headers 与 ssl_context 配置。
         proxy = value
     elif isinstance(value, httpx.URL):
         try:
             proxy = httpx.Proxy(value)
         except (ValueError, httpx.InvalidURL) as exc:
-            raise ValueError(f"invalid proxy URL: {value!r} ({exc})") from exc
+            raise ValueError(f"代理 URL 无效：{value!r}（{exc}）") from exc
     else:
-        raise TypeError("proxy must be a str, httpx.Proxy, httpx.URL, or None")
+        raise TypeError("proxy 必须为 str、httpx.Proxy、httpx.URL 或 None")
 
     _validate_proxy(proxy)
     return proxy
 
 
 def describe_proxy(proxy: Optional[ProxyConfig]) -> str:
-    """返回可以安全写入日志的代理描述，隐藏密码和查询串。"""
+    """返回可安全写入日志的代理描述，隐藏密码和查询参数。"""
 
     if proxy is None:
         return "<none>"
@@ -81,17 +81,17 @@ def describe_proxy(proxy: Optional[ProxyConfig]) -> str:
 def _validate_proxy(proxy: httpx.Proxy) -> None:
     url = proxy.url
     if url.scheme not in PROXY_SCHEMES:
-        raise ValueError(f"unsupported proxy scheme {url.scheme!r}; expected one of {', '.join(PROXY_SCHEMES)}")
+        raise ValueError(f"不支持的代理协议 {url.scheme!r}，可选协议为 {', '.join(PROXY_SCHEMES)}")
     if not url.host:
-        raise ValueError("proxy URL must include a host")
+        raise ValueError("代理 URL 必须包含主机名")
     try:
         port = url.port
     except (ValueError, httpx.InvalidURL) as exc:
-        raise ValueError(f"invalid proxy port in {describe_proxy(proxy)!r}") from exc
+        raise ValueError(f"代理端口无效：{describe_proxy(proxy)!r}") from exc
     if port is not None and not 0 < port < 65536:
-        raise ValueError(f"proxy port {port} is out of range")
+        raise ValueError(f"代理端口 {port} 超出有效范围")
     if url.scheme in SOCKS_PROXY_SCHEMES and importlib.util.find_spec("socksio") is None:
-        raise ValueError("socks5 proxy requires the 'socksio' package: pip install 'httpx[socks]'")
+        raise ValueError("使用 socks5 代理需要先安装 socksio，可执行 pip install 'httpx[socks]'")
 
 
 def _has_invalid_characters(value: str) -> bool:

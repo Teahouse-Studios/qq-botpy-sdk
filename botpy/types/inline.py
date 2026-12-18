@@ -1,6 +1,5 @@
 from collections.abc import Mapping
-from copy import deepcopy
-from typing import Any, List, Literal, Optional, TypedDict
+from typing import Any, List, Literal, Optional, Tuple, TypedDict
 
 
 class Permission(TypedDict, total=False):
@@ -67,87 +66,91 @@ class Keyboard(TypedDict, total=False):
 _SMALL_BUTTON_NESTED_KEYS = ("data", "buttons", "button", "content", "rows")
 
 
-def _find_small_setting(value: Any) -> Optional[bool]:
-    """Find a small-button setting in a keyboard or one of its button entries."""
-
+def _scan_small_setting(value: Any) -> Tuple[bool, Optional[bool]]:
     if isinstance(value, Mapping):
-        setting = value.get("small")
-        if isinstance(setting, bool):
-            return setting
+        has_small = "small" in value
+        direct_setting = value.get("small")
+        explicit: Optional[bool] = direct_setting if isinstance(direct_setting, bool) else None
+        if explicit is None:
+            style = value.get("style")
+            if isinstance(style, Mapping) and style.get("font_size") == "small":
+                explicit = True
 
-        style = value.get("style")
-        if isinstance(style, Mapping) and style.get("font_size") == "small":
-            return True
+        nested_setting: Optional[bool] = None
+        for key, item in value.items():
+            if key == "small":
+                continue
+            child_has_small, child_setting = _scan_small_setting(item)
+            if child_has_small:
+                has_small = True
+            if explicit is None and key in _SMALL_BUTTON_NESTED_KEYS:
+                if child_setting is True:
+                    nested_setting = True
+                elif child_setting is False and nested_setting is None:
+                    nested_setting = False
+        return has_small, explicit if explicit is not None else nested_setting
 
-        nested_settings = [
-            _find_small_setting(value[key])
-            for key in _SMALL_BUTTON_NESTED_KEYS
-            if key in value
-        ]
-    elif isinstance(value, (list, tuple)):
-        nested_settings = [_find_small_setting(item) for item in value]
-    else:
-        return None
+    if isinstance(value, (list, tuple)):
+        has_small = False
+        nested_setting = None
+        for item in value:
+            child_has_small, child_setting = _scan_small_setting(item)
+            if child_has_small:
+                has_small = True
+            if child_setting is True:
+                nested_setting = True
+            elif child_setting is False and nested_setting is None:
+                nested_setting = False
+        return has_small, nested_setting
 
-    if any(setting is True for setting in nested_settings):
-        return True
-    if any(setting is False for setting in nested_settings):
-        return False
-    return None
+    return False, None
 
 
-def _strip_small_button_flags(value: Any) -> Any:
+def _transform_keyboard(value: Any, small_setting: Optional[bool], *, apply_style: bool) -> Any:
     if isinstance(value, Mapping):
-        return {
-            key: _strip_small_button_flags(item)
-            for key, item in value.items()
-            if key != "small"
-        }
+        has_rows = "rows" in value
+        result: dict[str, Any] = {}
+        for key, item in value.items():
+            if key == "small":
+                continue
+            child_apply = apply_style and not has_rows and key == "content"
+            result[key] = _transform_keyboard(item, small_setting, apply_style=child_apply)
+
+        if apply_style and has_rows and small_setting is not None:
+            style = result.get("style")
+            style_result = dict(style) if isinstance(style, Mapping) else {}
+            if small_setting:
+                style_result["font_size"] = "small"
+                result["style"] = style_result
+            elif style_result.get("font_size") == "small":
+                style_result.pop("font_size", None)
+                if style_result:
+                    result["style"] = style_result
+                else:
+                    result.pop("style", None)
+        return result
+
     if isinstance(value, list):
-        return [_strip_small_button_flags(item) for item in value]
+        return [_transform_keyboard(item, small_setting, apply_style=False) for item in value]
     if isinstance(value, tuple):
-        return tuple(_strip_small_button_flags(item) for item in value)
+        return tuple(_transform_keyboard(item, small_setting, apply_style=False) for item in value)
     return value
 
 
-def _set_keyboard_font_size(value: Any, enabled: bool) -> Any:
-    if not isinstance(value, Mapping):
-        return value
-
-    result = dict(value)
-    if "rows" in result:
-        style = result.get("style")
-        style_result = dict(style) if isinstance(style, Mapping) else {}
-        if enabled:
-            style_result["font_size"] = "small"
-            result["style"] = style_result
-        elif style_result.get("font_size") == "small":
-            style_result.pop("font_size", None)
-            if style_result:
-                result["style"] = style_result
-            else:
-                result.pop("style", None)
-        return result
-
-    content = result.get("content")
-    if isinstance(content, Mapping):
-        result["content"] = _set_keyboard_font_size(content, enabled)
-    return result
-
-
 def normalize_keyboard(keyboard: Mapping[str, Any]) -> dict:
-    """Convert the SDK's ``small`` convenience option to QQ's wire format.
+    """将 SDK 的 ``small`` 快捷选项转换为 QQ 平台的按钮键盘请求格式。
 
-    The returned mapping is a deep copy, so normalizing a payload never changes
-    a keyboard object that the caller may reuse.
+    当输入不包含 ``small`` 键时直接返回原字典以避免冗余拷贝。
+    存在 ``small`` 键时在单次遍历中移除该键并更新 ``style.font_size``，同时保持调用方输入不变。
+
+    :param keyboard: 原始按钮键盘配置字典。
+    :return: 规范化后的按钮键盘字典。
     """
 
     if not isinstance(keyboard, Mapping):
         return keyboard
 
-    copied = deepcopy(dict(keyboard))
-    small_setting = _find_small_setting(copied)
-    normalized = _strip_small_button_flags(copied)
-    if small_setting is not None:
-        normalized = _set_keyboard_font_size(normalized, small_setting)
-    return normalized
+    has_small, small_setting = _scan_small_setting(keyboard)
+    if not has_small:
+        return keyboard if isinstance(keyboard, dict) else dict(keyboard)
+    return _transform_keyboard(keyboard, small_setting, apply_style=True)

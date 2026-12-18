@@ -78,11 +78,20 @@ class ChunkedMediaUploaderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(hashlib.md5(data).hexdigest(), prepare["md5"])
         self.assertEqual(hashlib.sha1(data).hexdigest(), prepare["sha1"])
         self.assertEqual(prepare["md5"], prepare["md5_10m"])
-        self.assertEqual([b"abcd", b"efgh", b"ij"], [put[1] for put in api.puts])
-        self.assertEqual([1, 2, 3], [finish[2]["part_index"] for finish in api.finishes])
+        puts_by_url = {url: chunk for url, chunk, _timeout in api.puts}
+        self.assertEqual(
+            {
+                "https://cos.example/part-1": b"abcd",
+                "https://cos.example/part-2": b"efgh",
+                "https://cos.example/part-3": b"ij",
+            },
+            puts_by_url,
+        )
+        finishes_sorted = sorted((finish[2] for finish in api.finishes), key=lambda item: item["part_index"])
+        self.assertEqual([1, 2, 3], [item["part_index"] for item in finishes_sorted])
         self.assertEqual(
             [hashlib.md5(part).hexdigest() for part in (b"abcd", b"efgh", b"ij")],
-            [finish[2]["md5"] for finish in api.finishes],
+            [item["md5"] for item in finishes_sorted],
         )
         self.assertEqual(("c2c", "user", {"upload_id": "upload-id"}), api.complete)
         self.assertEqual((10, 10), progress[-1])
@@ -102,7 +111,15 @@ class ChunkedMediaUploaderTests(unittest.IsolatedAsyncioTestCase):
             )
 
         self.assertEqual("bad_name_.bin", api.prepare_payload[2]["file_name"])
-        self.assertEqual([b"123", b"456", b"7"], [put[1] for put in api.puts])
+        puts_by_url = {url: chunk for url, chunk, _timeout in api.puts}
+        self.assertEqual(
+            {
+                "https://cos.example/part-1": b"123",
+                "https://cos.example/part-2": b"456",
+                "https://cos.example/part-3": b"7",
+            },
+            puts_by_url,
+        )
 
     async def test_part_finish_retryable_business_code_retries_until_success(self):
         class RetryApi(ChunkedApi):
@@ -286,7 +303,7 @@ class ChunkedMediaUploaderTests(unittest.IsolatedAsyncioTestCase):
         api = ZeroBasedApi(block_size=4)
         await ChunkedMediaUploader(api).upload("c2c", "user", MediaFileType.IMAGE, data=b"abcdefghij")
 
-        self.assertEqual([1, 2, 3], [finish[2]["part_index"] for finish in api.finishes])
+        self.assertEqual([1, 2, 3], sorted(finish[2]["part_index"] for finish in api.finishes))
         self.assertEqual({b"abcd", b"efgh", b"ij"}, {put[1] for put in api.puts})
         self.assertEqual(
             {"https://cos.example/part-1", "https://cos.example/part-2", "https://cos.example/part-3"},

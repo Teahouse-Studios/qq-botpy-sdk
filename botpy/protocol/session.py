@@ -1,16 +1,64 @@
 import asyncio
-import base64
 import json
 import logging
 import os
 from pathlib import Path
 import time
-from typing import Callable, Dict, Optional, Protocol, Tuple, Union, runtime_checkable
+from typing import Callable, Dict, Mapping, Optional, Protocol, Tuple, Union, runtime_checkable
 
+from .._internal.fs import AsyncJsonPersister, encode_urlsafe_key, restrict_file
+from .._internal.logging import get_logger
 from .models import SessionState
 
 
 SessionKey = Tuple[str, int]
+
+
+def validate_session_state(
+    payload: object,
+    *,
+    expected_shard_id: int,
+    expected_app_id: Optional[str] = None,
+) -> Optional[SessionState]:
+    """校验持久化字典并构造合法的 :class:`SessionState`。
+
+    :param payload: 反序列化所得的会话数据映射。
+    :param expected_shard_id: 期望匹配的分片编号。
+    :param expected_app_id: 可选的期望机器人 AppID。
+    :return: 校验通过时返回 ``SessionState``，否则返回 ``None``。
+    """
+
+    if not isinstance(payload, Mapping):
+        return None
+    if expected_app_id is not None and payload.get("app_id") != expected_app_id:
+        return None
+    session_id = payload.get("session_id")
+    sequence = payload.get("sequence")
+    shard_id = payload.get("shard_id")
+    shard_count = payload.get("shard_count")
+    if (
+        not isinstance(session_id, str)
+        or not session_id
+        or not isinstance(sequence, int)
+        or isinstance(sequence, bool)
+        or not isinstance(shard_id, int)
+        or isinstance(shard_id, bool)
+        or shard_id != expected_shard_id
+        or not isinstance(shard_count, int)
+        or isinstance(shard_count, bool)
+        or shard_count < 1
+    ):
+        return None
+    return SessionState(
+        session_id=session_id,
+        sequence=sequence,
+        shard_id=shard_id,
+        shard_count=shard_count,
+    )
+
+
+async def _session_sleep(delay: float) -> None:
+    await asyncio.sleep(delay)
 
 
 @runtime_checkable
@@ -29,7 +77,7 @@ class SessionStore(Protocol):
 class MemorySessionStore:
     """带过期时间的进程内 SessionStore，适合测试和自定义适配器示例。"""
 
-    def __init__(self, *, ttl: float = 300, clock: Callable[[], float] = time.time) -> None:
+    def __init__(self, *, ttl: float = 300, clock: Callable[[], float] = time.monotonic) -> None:
         self.ttl = max(0.0, ttl)
         self._clock = clock
         self._states: Dict[SessionKey, Tuple[SessionState, float]] = {}
@@ -75,16 +123,18 @@ class JsonFileSessionStore:
         self.ttl = max(0.0, ttl)
         self.save_throttle = max(0.0, save_throttle)
         self._clock = clock
-        self._logger = logger or logging.getLogger("botpy.protocol.session")
+        self._logger = logger or get_logger("botpy.protocol.session")
         self._lock = asyncio.Lock()
-        self._last_saved: Dict[SessionKey, float] = {}
-        self._pending: Dict[SessionKey, SessionState] = {}
-        self._flush_tasks: Dict[SessionKey, asyncio.Task] = {}
+        self._persisters: Dict[SessionKey, AsyncJsonPersister] = {}
 
     async def load(self, app_id: str, shard_id: int) -> Optional[SessionState]:
         self._validate_identity(app_id, shard_id)
+        key = (app_id, shard_id)
         async with self._lock:
-            return await asyncio.to_thread(self._load_sync, app_id, shard_id)
+            persister = self._persisters.get(key)
+        if persister is not None:
+            await persister.flush()
+        return await asyncio.to_thread(self._load_sync, app_id, shard_id)
 
     async def save(self, app_id: str, state: SessionState) -> None:
         self._validate_identity(app_id, state.shard_id)
@@ -92,61 +142,45 @@ class JsonFileSessionStore:
             return
 
         key = (app_id, state.shard_id)
+        payload = {
+            "app_id": app_id,
+            "session_id": state.session_id,
+            "sequence": state.sequence,
+            "shard_id": state.shard_id,
+            "shard_count": state.shard_count,
+            "saved_at": self._clock(),
+        }
         async with self._lock:
-            last_saved = self._last_saved.get(key)
-            elapsed = self._clock() - last_saved if last_saved is not None else self.save_throttle
-            if elapsed >= self.save_throttle and key not in self._flush_tasks:
-                await asyncio.to_thread(self._save_sync, app_id, state)
-                self._last_saved[key] = self._clock()
-                return
-
-            self._pending[key] = state
-            if key not in self._flush_tasks:
-                delay = max(0.0, self.save_throttle - elapsed)
-                self._flush_tasks[key] = asyncio.create_task(self._flush_after(key, delay))
+            persister = self._persisters.get(key)
+            if persister is None:
+                persister = AsyncJsonPersister(
+                    self._path_for(app_id, state.shard_id),
+                    throttle=self.save_throttle,
+                    defer_first=False,
+                    indent=None,
+                    clock=self._clock,
+                    sleep=_session_sleep,
+                    logger=self._logger,
+                    error_label="保存 Gateway 会话失败",
+                )
+                self._persisters[key] = persister
+        # 磁盘写入在主锁外由持久化器串行执行，避免阻塞 WebSocket 帧读取。
+        await persister.schedule(payload, raise_on_error=(self.save_throttle == 0))
 
     async def clear(self, app_id: str, shard_id: int) -> None:
         self._validate_identity(app_id, shard_id)
         key = (app_id, shard_id)
-        task = None
         async with self._lock:
-            task = self._flush_tasks.pop(key, None)
-            if task and task is not asyncio.current_task():
-                task.cancel()
-            self._pending.pop(key, None)
-            self._last_saved.pop(key, None)
-            await asyncio.to_thread(self._remove_sync, app_id, shard_id)
-        if task and task is not asyncio.current_task():
-            await asyncio.gather(task, return_exceptions=True)
+            persister = self._persisters.pop(key, None)
+        if persister is not None:
+            await persister.cancel()
+        await asyncio.to_thread(self._remove_sync, app_id, shard_id)
 
     async def close(self) -> None:
-        while True:
-            tasks = tuple(self._flush_tasks.values())
-            if not tasks:
-                break
-            await asyncio.gather(*tasks, return_exceptions=True)
-
         async with self._lock:
-            pending = tuple(self._pending.items())
-            self._pending.clear()
-            for (app_id, _shard_id), state in pending:
-                await asyncio.to_thread(self._save_sync, app_id, state)
-
-    async def _flush_after(self, key: SessionKey, delay: float) -> None:
-        try:
-            if delay > 0:
-                await asyncio.sleep(delay)
-            async with self._lock:
-                state = self._pending.pop(key, None)
-                if state is not None:
-                    await asyncio.to_thread(self._save_sync, key[0], state)
-                    self._last_saved[key] = self._clock()
-        except asyncio.CancelledError:
-            return
-        except Exception as exc:
-            self._logger.warning("[botpy] 保存 Gateway Session 失败: %s", exc)
-        finally:
-            self._flush_tasks.pop(key, None)
+            persisters = tuple(self._persisters.values())
+        if persisters:
+            await asyncio.gather(*(persister.flush() for persister in persisters), return_exceptions=True)
 
     def _load_sync(self, app_id: str, shard_id: int) -> Optional[SessionState]:
         path = self._path_for(app_id, shard_id)
@@ -156,66 +190,21 @@ class JsonFileSessionStore:
         if not path.exists():
             return None
         try:
-            self._restrict_file(path)
+            restrict_file(path)
             payload = json.loads(path.read_text(encoding="utf-8"))
             saved_at = float(payload["saved_at"])
             if self._clock() - saved_at > self.ttl:
                 self._remove_path(path)
                 return None
-            if payload.get("app_id") != app_id or payload.get("shard_id") != shard_id:
+            state = validate_session_state(payload, expected_shard_id=shard_id, expected_app_id=app_id)
+            if state is None:
                 self._remove_path(path)
                 return None
-            session_id = payload.get("session_id")
-            sequence = payload.get("sequence")
-            shard_count = payload.get("shard_count")
-            if (
-                not isinstance(session_id, str)
-                or not session_id
-                or not isinstance(sequence, int)
-                or isinstance(sequence, bool)
-                or not isinstance(shard_count, int)
-                or shard_count < 1
-            ):
-                self._remove_path(path)
-                return None
-            return SessionState(
-                session_id=session_id,
-                sequence=sequence,
-                shard_id=shard_id,
-                shard_count=shard_count,
-            )
+            return state
         except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError) as exc:
-            self._logger.warning("[botpy] 无法读取 Gateway Session %s: %s", path, exc)
+            self._logger.warning("[botpy] 无法读取 Gateway 会话文件 %s：%s", path, exc)
             self._remove_path(path)
             return None
-
-    def _save_sync(self, app_id: str, state: SessionState) -> None:
-        path = self._path_for(app_id, state.shard_id)
-        temporary_path = path.with_suffix(path.suffix + f".{os.getpid()}-{id(self)}.tmp")
-        payload = {
-            "app_id": app_id,
-            "session_id": state.session_id,
-            "sequence": state.sequence,
-            "shard_id": state.shard_id,
-            "shard_count": state.shard_count,
-            "saved_at": self._clock(),
-        }
-        self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-        try:
-            os.chmod(self.directory, 0o700)
-        except (OSError, NotImplementedError):
-            pass
-        try:
-            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
-            if hasattr(os, "O_NOFOLLOW"):
-                flags |= os.O_NOFOLLOW
-            descriptor = os.open(temporary_path, flags, 0o600)
-            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-                handle.write(json.dumps(payload, ensure_ascii=False, indent=2))
-            os.replace(temporary_path, path)
-        except BaseException:
-            self._remove_path(temporary_path)
-            raise
 
     def _remove_sync(self, app_id: str, shard_id: int) -> None:
         self._remove_path(self._path_for(app_id, shard_id))
@@ -229,26 +218,15 @@ class JsonFileSessionStore:
 
     def _path_for(self, app_id: str, shard_id: int) -> Path:
         self._validate_identity(app_id, shard_id)
-        encoded_app_id = base64.urlsafe_b64encode(app_id.encode("utf-8")).decode("ascii").rstrip("=")
+        encoded_app_id = encode_urlsafe_key(app_id)
         return self.directory / f"session-{encoded_app_id}-{shard_id}.json"
 
     @staticmethod
     def _validate_identity(app_id: str, shard_id: int) -> None:
         if not isinstance(app_id, str) or not app_id:
-            raise ValueError("app_id must be a non-empty string")
+            raise ValueError("app_id 必须为非空字符串")
         if isinstance(shard_id, bool) or not isinstance(shard_id, int) or shard_id < 0:
-            raise ValueError("shard_id must be a non-negative integer")
-
-    @staticmethod
-    def _restrict_file(path: Path) -> None:
-        """Keep persisted Gateway resume credentials private on POSIX hosts."""
-
-        try:
-            os.chmod(path, 0o600, follow_symlinks=False)
-        except OSError:
-            # chmod is unavailable or restricted on some filesystems/Windows;
-            # the atomic replace still prevents partial writes.
-            pass
+            raise ValueError("shard_id 必须为非负整数")
 
 
 FileSessionStore = JsonFileSessionStore

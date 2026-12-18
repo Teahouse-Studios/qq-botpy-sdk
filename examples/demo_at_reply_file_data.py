@@ -14,26 +14,29 @@ _log = logging.get_logger()
 
 class MyClient(botpy.Client):
     async def on_ready(self):
-        _log.info(f"robot 「{self.robot.name}」 on_ready!")
+        _log.info(f"机器人“{self.robot.name}”已就绪")
 
     async def on_at_message_create(self, message: Message):
-        # 方法1（阅读档案后传入bytes类型图片数据）：
+        # 方式 1，读取文件后传入 bytes 类型的图片数据。
         with open("resource/test.png", "rb") as img:
             img_bytes = img.read()
-        await message.reply(content=f"机器人{self.robot.name}收到你的@消息了: {message.content}", file_image=img_bytes)
-        # 方法2（打开档案后直接传入档案）：
+        await message.reply(content=f"机器人“{self.robot.name}”收到你的 @ 消息：{message.content}", file_image=img_bytes)
+        # 方式 2，打开文件后直接传入文件对象。
         with open("resource/test.png", "rb") as img:
-            await message.reply(content=f"机器人{self.robot.name}收到你的@消息了: {message.content}", file_image=img)
-        # 方法3（直接传入图片路径）：
-        await message.reply(content=f"机器人{self.robot.name}收到你的@消息了: {message.content}", file_image="resource/test.png")
+            await message.reply(content=f"机器人“{self.robot.name}”收到你的 @ 消息：{message.content}", file_image=img)
+        # 方式 3，直接传入图片路径。
+        await message.reply(
+            content=f"机器人“{self.robot.name}”收到你的 @ 消息：{message.content}",
+            file_image="resource/test.png",
+        )
 
 
 if __name__ == "__main__":
-    # 通过预设置的类型，设置需要监听的事件通道
+    # 通过预设类型设置需要监听的事件通道。
     # intents = botpy.Intents.none()
     # intents.public_guild_messages=True
 
-    # 通过kwargs，设置需要监听的事件通道
+    # 通过 kwargs 设置需要监听的事件通道。
     intents = botpy.Intents(public_guild_messages=True)
     client = MyClient(intents=intents)
     client.run(appid=test_config["appid"], secret=test_config["secret"])

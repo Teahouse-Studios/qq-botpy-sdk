@@ -7,7 +7,7 @@ from botpy.protocol import FileSessionStore, ReplyLimiter, UploadCache
 
 class ModernClient(botpy.Client):
     async def on_message(self, message):
-        # 长文本会自动切分；超过被动回复限制后会自动转主动消息。
+        # 长文本会自动切分，超过被动回复限制后会自动转换为主动消息。
         await self.send_text(message.reply_target, f"收到：{message.content}")
 
     async def on_interaction_context(self, context):

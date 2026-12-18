@@ -3,24 +3,25 @@ from typing import Union
 
 
 def start(color: Union[tuple, str]) -> int:
-    """
-    将 RGB 值的元组或 HEX 值的字符串转换为单个整数
+    """将 RGB 三元组或十六进制颜色字符串转换为单个整数值。
 
-    Args:
-      color (tuple or str): 输入RGB的三位tuple或HEX的sting颜色
-
-    Returns:
-      颜色的 RGB 值。
+    :param color: RGB 三元组（例如 ``(255, 255, 255)``）或十六进制颜色字符串（例如 ``"#ffffff"``）
+    :return: 转换后的整数颜色值
+    :raises TypeError: 颜色格式或取值无效时抛出
     """
     colors = []
     if isinstance(color, tuple):
         if len(color) == 3:
             for items in color:
                 if not isinstance(items, int) or items not in range(256):
-                    raise TypeError("RGB颜色应为一个三位数的tuple，且当中每个数值都应该介乎于0和255之间，如(255,255,255)")
+                    raise TypeError(
+                        "RGB 颜色必须为包含 3 个整数的元组，且每个数值的取值范围为 0 到 255，例如 (255, 255, 255)"
+                    )
                 colors.append(items)
         else:
-            raise TypeError("RGB颜色应为一个三位数的tuple，且当中每个数值都应该介乎于0和255之间，如(255,255,255)")
+            raise TypeError(
+                "RGB 颜色必须为包含 3 个整数的元组，且每个数值的取值范围为 0 到 255，例如 (255, 255, 255)"
+            )
     elif isinstance(color, str):
         colour = color.replace("#", "")
         if len(colour) == 6:
@@ -28,12 +29,12 @@ def start(color: Union[tuple, str]) -> int:
                 try:
                     items = int(items, 16)
                 except ValueError:
-                    raise TypeError("该HEX颜色不存在，请检查其颜色值是否准确")
+                    raise TypeError(f"十六进制颜色值“{color}”无效")
                 if items not in range(256):
-                    raise TypeError("该HEX颜色不存在，请检查其颜色值是否准确")
+                    raise TypeError(f"十六进制颜色值“{color}”无效")
                 colors.append(items)
         else:
-            raise TypeError('HEX颜色应为一个 #加六位数字或字母 的string，如"#ffffff"')
+            raise TypeError('十六进制颜色字符串必须包含 6 位十六进制字符，例如 "#ffffff"')
     else:
-        raise TypeError('颜色值应为RGB的三位tuple，如(255,255,255)；或HEX的sting颜色，如"#ffffff"')
+        raise TypeError('颜色值必须为 RGB 三元组（例如 (255, 255, 255)）或十六进制颜色字符串（例如 "#ffffff"）')
     return colors[0] + 256 * colors[1] + (256**2) * colors[2]

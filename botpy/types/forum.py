@@ -1,7 +1,7 @@
 from typing import TypedDict, Literal, List
-from botpy.types.rich_text import AuditType
+from .rich_text import AuditType
 
-# 1：普通文本 2：HTML 3：Markdown 4： json
+# 帖子内容格式取值分别为 1（普通文本）、2（HTML）、3（Markdown）、4（JSON）。
 Format = Literal[1, 2, 3, 4]
 
 

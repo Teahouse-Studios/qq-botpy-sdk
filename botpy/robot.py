@@ -1,10 +1,10 @@
-from typing import Optional
+from typing import Any, Optional
 
-from .logging import get_logger
-from botpy.types import robot
+from ._internal.logging import get_logger
 from .protocol.auth import TokenManager
 from .protocol.constants import DEFAULT_API_BASE_URL
 from .protocol.proxy import ProxyConfig
+from .types import robot
 
 _log = get_logger()
 
@@ -33,14 +33,14 @@ class Token:
         user_agent: str = "qq-botpy",
         ssl=None,
         proxy: Optional[ProxyConfig] = None,
+        http_client: Optional[Any] = None,
     ):
-        """
-        :param app_id:
-            机器人appid
-        :param secret:
-            机器人密钥
-        :param proxy:
-            可选的 HTTP 代理，例如 ``http://127.0.0.1:3128``。
+        """初始化机器人访问令牌。
+
+        :param app_id: 机器人应用 ID。
+        :param secret: 机器人密钥。
+        :param proxy: 可选的 HTTP 代理，例如 ``http://127.0.0.1:3128``。
+        :param http_client: 可选的共享 ``httpx.AsyncClient`` 连接池，由调用方负责生命周期管理。
         """
         self.app_id = app_id
         self.secret = secret
@@ -53,6 +53,7 @@ class Token:
             user_agent=user_agent,
             ssl=ssl,
             proxy=proxy,
+            http_client=http_client,
             logger=_log,
         )
 
@@ -97,17 +98,27 @@ class Token:
     async def close(self):
         await self._manager.close()
 
+    def attach_http_client(self, http_client: Any) -> bool:
+        """为当前令牌管理器绑定共享异步 HTTP 客户端。
+
+        :param http_client: 由外部统一管理生命周期的 ``httpx.AsyncClient`` 实例。
+        :return: 成功绑定共享客户端时返回 ``True``，管理器已有活跃客户端时返回 ``False``。
+        """
+
+        attach = getattr(self._manager, "attach_shared_session", None)
+        if callable(attach):
+            return bool(attach(http_client))
+        return False
+
     def start_background_refresh(self):
         return self._manager.start_background_refresh()
 
     async def stop_background_refresh(self):
         await self._manager.stop_background_refresh()
 
-    # BotToken 机器人身份的 token
     def bot_token(self):
         return self
 
-    # GetString 获取授权头字符串
     def get_string(self, access_token=None):
         token = self.access_token if access_token is None else access_token
         if self.Type == self.TYPE_NORMAL:

@@ -15,10 +15,10 @@ _log = logging.get_logger()
 
 class MyClient(botpy.Client):
     async def on_ready(self):
-        _log.info(f"robot 「{self.robot.name}」 on_ready!")
+        _log.info(f"机器人“{self.robot.name}”已就绪")
 
     async def on_at_message_create(self, message: Message):
-        # 构造消息发送请求数据对象
+        # 构造 Embed 消息请求数据。
         embed = Embed(
             title="embed消息",
             prompt="消息透传显示",
@@ -38,15 +38,15 @@ class MyClient(botpy.Client):
         # }
 
         await self.api.post_message(channel_id=message.channel_id, embed=embed)
-        # await message.reply(embed=embed) # 这样也可以
+        # await message.reply(embed=embed)  # 也可直接调用 reply 发送。
 
 
 if __name__ == "__main__":
-    # 通过预设置的类型，设置需要监听的事件通道
+    # 通过预设类型设置需要监听的事件通道。
     # intents = botpy.Intents.none()
     # intents.public_guild_messages=True
 
-    # 通过kwargs，设置需要监听的事件通道
+    # 通过 kwargs 设置需要监听的事件通道。
     intents = botpy.Intents(public_guild_messages=True)
     client = MyClient(intents=intents)
     client.run(appid=test_config["appid"], secret=test_config["secret"])

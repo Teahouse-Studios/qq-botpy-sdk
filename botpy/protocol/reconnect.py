@@ -38,7 +38,7 @@ class ReconnectPolicy:
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         if not delays:
-            raise ValueError("delays must not be empty")
+            raise ValueError("delays 不能为空")
         self.delays = tuple(max(0.0, float(delay)) for delay in delays)
         self.max_attempts = max(1, max_attempts)
         self.quick_disconnect_threshold = max(0.0, quick_disconnect_threshold)
@@ -69,34 +69,34 @@ class ReconnectPolicy:
 
     def handle_close(self, code: Optional[int], *, closing: bool = False) -> CloseAction:
         if closing:
-            return CloseAction(False, reason="client closing")
+            return CloseAction(False, reason="客户端主动关闭")
 
         if code in (self.INSUFFICIENT_INTENTS, self.DISALLOWED_INTENTS):
-            reason = "insufficient intents" if code == self.INSUFFICIENT_INTENTS else "disallowed intents"
+            reason = "事件订阅权限不足" if code == self.INSUFFICIENT_INTENTS else "包含未授权的事件订阅"
             return CloseAction(False, fatal=True, reason=reason)
 
         if code == self.AUTH_FAILED:
-            return CloseAction(True, refresh_token=True, reason="invalid token")
+            return CloseAction(True, refresh_token=True, reason="访问令牌无效")
 
         if code == self.RATE_LIMITED:
-            return CloseAction(True, reconnect_delay=RATE_LIMIT_DELAY, reason="rate limited")
+            return CloseAction(True, reconnect_delay=RATE_LIMIT_DELAY, reason="触发频率限制")
 
         if code in (self.INVALID_SESSION, self.SEQ_OUT_OF_RANGE, self.SESSION_TIMEOUT, 9001, 9005):
             return CloseAction(
                 True,
                 clear_session=True,
-                reason="invalid or expired session",
+                reason="会话无效或已过期",
             )
 
         if code is not None and 4900 <= code <= 4913:
             return CloseAction(
                 True,
                 clear_session=True,
-                reason="gateway internal error",
+                reason="网关内部错误",
             )
 
         if code == 1000:
-            return CloseAction(False, reason="normal closure")
+            return CloseAction(False, reason="正常关闭")
 
         if self._is_quick_disconnect():
             self._quick_disconnects += 1
@@ -105,12 +105,12 @@ class ReconnectPolicy:
                 return CloseAction(
                     True,
                     reconnect_delay=RATE_LIMIT_DELAY,
-                    reason="too many quick disconnects",
+                    reason="短时间内频繁断开连接",
                 )
         else:
             self._quick_disconnects = 0
 
-        return CloseAction(True, reason=f"close code {code}")
+        return CloseAction(True, reason=f"关闭码 {code}")
 
     def _is_quick_disconnect(self) -> bool:
         if self._connected_at is None:

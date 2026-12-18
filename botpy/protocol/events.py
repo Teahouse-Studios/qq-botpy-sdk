@@ -2,6 +2,9 @@ from typing import Any, Dict, Mapping, Optional, Tuple, cast
 
 from .models import ChatScope, InboundAttachment, InboundMessage, RawEvent, ReplyTarget
 
+# 检索嵌套消息元素中的 ARK 卡片类型时允许的最大递归层级。
+MAX_ARK_EXTRACTION_DEPTH = 32
+
 
 _MESSAGE_SCOPES: Dict[str, Tuple[str, str]] = {
     "C2C_MESSAGE_CREATE": ("c2c", "user_openid"),
@@ -14,7 +17,7 @@ _MESSAGE_SCOPES: Dict[str, Tuple[str, str]] = {
 
 
 def parse_gateway_event(payload: Mapping[str, Any]) -> RawEvent:
-    """将 Gateway payload 转为与具体传输方式无关的原始事件。"""
+    """将 Gateway 事件数据转换为与传输方式无关的原始事件。"""
 
     opcode = payload.get("op")
     sequence = payload.get("s")
@@ -34,7 +37,7 @@ def parse_gateway_event(payload: Mapping[str, Any]) -> RawEvent:
 
 
 def normalize_inbound_message(event: RawEvent) -> Optional[InboundMessage]:
-    """统一 C2C、群聊、频道和私信消息的公共字段。"""
+    """统一 C2C、群聊、频道和频道私聊消息的公共字段。"""
 
     event_type = event.event_type.upper()
     scope_config = _MESSAGE_SCOPES.get(event_type)
@@ -107,9 +110,21 @@ def _parse_msg_elements(value: Any) -> list[Dict[str, Any]]:
     return [dict(item) for item in value if isinstance(item, Mapping)]
 
 
-def _extract_ark_type(data: Mapping[str, Any]) -> Optional[str]:
-    """从顶层或 ``msg_elements`` 嵌套的 ``ark_data`` 中读取 ``ark_type``。"""
+def extract_ark_type(
+    data: Any,
+    *,
+    max_depth: int = MAX_ARK_EXTRACTION_DEPTH,
+    _depth: int = 0,
+) -> Optional[str]:
+    """从消息事件数据或嵌套 ``msg_elements`` 中提取首个非空 ``ark_type``。
 
+    :param data: 消息字典或消息元素映射。
+    :param max_depth: 最大递归嵌套层级，默认为 32 层。
+    :return: 匹配到的 ``ark_type`` 字符串，未找到或超出最大层级时返回 ``None``。
+    """
+
+    if _depth >= max_depth or not isinstance(data, Mapping):
+        return None
     ark_data = data.get("ark_data")
     if isinstance(ark_data, Mapping):
         value = ark_data.get("ark_type")
@@ -117,12 +132,16 @@ def _extract_ark_type(data: Mapping[str, Any]) -> Optional[str]:
             return value
     elements = data.get("msg_elements")
     if isinstance(elements, list):
+        next_depth = _depth + 1
         for element in elements:
             if isinstance(element, Mapping):
-                found = _extract_ark_type(element)
+                found = extract_ark_type(element, max_depth=max_depth, _depth=next_depth)
                 if found is not None:
                     return found
     return None
+
+
+_extract_ark_type = extract_ark_type
 
 
 def _parse_attachments(value: Any) -> list[InboundAttachment]:

@@ -15,31 +15,31 @@ _log = logging.get_logger()
 
 class MyClient(botpy.Client):
     async def on_ready(self):
-        _log.info(f"robot 「{self.robot.name}」 on_ready!")
+        _log.info(f"机器人“{self.robot.name}”已就绪")
 
     async def on_at_message_create(self, message: Message):
-        # 先发送消息告知用户
-        await message.reply(content=f"机器人{self.robot.name}创建日程{message.content}")
+        # 先回复消息以确认收到请求。
+        await message.reply(content=f"机器人“{self.robot.name}”收到消息：{message.content}")
 
-        # 输入/xxx后的处理
+        # 根据消息中的命令执行对应的权限接口调用。
         if "/权限列表" in message.content:
             apis = await self.api.get_permissions(message.guild_id)
             for api in apis:
-                _log.info("api: %s" % api["desc"] + ", status: %d" % api["auth_status"])
+                _log.info("接口：%s" % api["desc"] + "，授权状态：%d" % api["auth_status"])
         if "/请求权限" in message.content:
             demand_identity = APIPermissionDemandIdentify(path="/guilds/{guild_id}/members/{user_id}", method="GET")
             demand = await self.api.post_permission_demand(
                 message.guild_id, message.channel_id, demand_identity, "获取当前频道成员信息"
             )
-            _log.info("api title: %s" % demand["title"] + ", desc: %s" % demand["desc"])
+            _log.info("接口标题：%s" % demand["title"] + "，说明：%s" % demand["desc"])
 
 
 if __name__ == "__main__":
-    # 通过预设置的类型，设置需要监听的事件通道
+    # 通过预设类型设置需要监听的事件通道。
     # intents = botpy.Intents.none()
     # intents.public_guild_messages=True
 
-    # 通过kwargs，设置需要监听的事件通道
+    # 通过 kwargs 设置需要监听的事件通道。
     intents = botpy.Intents(public_guild_messages=True)
     client = MyClient(intents=intents)
     client.run(appid=test_config["appid"], secret=test_config["secret"])

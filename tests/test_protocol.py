@@ -12,7 +12,15 @@ from botpy.errors import NotFoundError, ServerError
 from botpy.flags import Intents
 from botpy.http import BotHttp, Route
 from botpy.client import Client
-from botpy.protocol import ApiClient, ApiError, ReplyLimiter, ReplyTarget, TokenManager, TransportError
+from botpy.protocol import (
+    ApiClient,
+    ApiError,
+    MessageSendPolicy,
+    ReplyLimiter,
+    ReplyTarget,
+    TokenManager,
+    TransportError,
+)
 
 
 class FakeResponse:
@@ -457,7 +465,7 @@ class MessageTransportRegressionTests(unittest.IsolatedAsyncioTestCase):
         retry_started = asyncio.Event()
         client = Client(Intents.none(), bot_log=None, gateway_send_timeout=1)
         provider = LegacyTokenProvider()
-        session = FakeSession([httpx.RemoteProtocolError("stale keep-alive"), FakeResponse(payload={"id": "sent"})])
+        session = FakeSession([httpx.ConnectTimeout("connect timeout"), FakeResponse(payload={"id": "sent"})])
         pool = ConnectionSession(
             max_async=1,
             connect=lambda session: None,
@@ -496,7 +504,7 @@ class MessageTransportRegressionTests(unittest.IsolatedAsyncioTestCase):
     async def test_gateway_timeout_after_transport_failure_keeps_attempt_count(self):
         client = Client(Intents.none(), bot_log=None, gateway_send_timeout=0)
         provider = LegacyTokenProvider()
-        session = FakeSession([httpx.RemoteProtocolError("response lost")])
+        session = FakeSession([httpx.ConnectTimeout("connect timeout")])
         pool = ConnectionSession(
             max_async=1,
             connect=lambda session: None,
@@ -528,17 +536,20 @@ class MessageTransportRegressionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_passive_group_markdown_retries_stale_connection_once(self):
         delays = []
+        now = [0.0]
 
         async def record_sleep(delay):
             delays.append(delay)
+            now[0] += delay
 
         provider = LegacyTokenProvider()
         session = FakeSession([httpx.RemoteProtocolError("stale keep-alive"), FakeResponse(payload={"id": "sent"})])
         http = BotHttp(timeout=5)
         http._token = provider
-        http._client = ApiClient(provider, session=session, sleep=record_sleep)
+        http._client = ApiClient(provider, session=session)
         limiter = ReplyLimiter()
-        dummy = type("DummyClient", (), {"api": BotAPI(http), "_reply_limiter": limiter})()
+        policy = MessageSendPolicy(backoff_base=0.5, clock=lambda: now[0], sleep=record_sleep)
+        dummy = type("DummyClient", (), {"api": BotAPI(http), "_reply_limiter": limiter, "_send_policy": policy})()
         target = ReplyTarget(
             scope="group",
             target_id="group",

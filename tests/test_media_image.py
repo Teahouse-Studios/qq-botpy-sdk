@@ -714,7 +714,7 @@ class MediaImageRegistryTests(unittest.IsolatedAsyncioTestCase):
         registry = MediaImageRegistry(api)
         await registry.sync()
 
-        registry.record_upload("fresh-1")
+        await registry.record_upload("fresh-1")
 
         self.assertEqual(("fresh-1", "old-1"), registry.entries)
         self.assertEqual(2, registry.total)
@@ -723,8 +723,8 @@ class MediaImageRegistryTests(unittest.IsolatedAsyncioTestCase):
         api = QuotaRecordingApi(pages=[self.page("old-1", total=1), self.page("old-1", total=1)])
         registry = MediaImageRegistry(api)
         await registry.sync()
-        registry.record_upload("fresh-1")
-        registry.record_upload("fresh-2")
+        await registry.record_upload("fresh-1")
+        await registry.record_upload("fresh-2")
 
         await registry.sync()
 
@@ -830,7 +830,7 @@ class MediaImageCapacityTests(unittest.IsolatedAsyncioTestCase):
         )
         registry = MediaImageRegistry(api)
         await registry.sync()
-        registry.record_upload("fresh-1")
+        await registry.record_upload("fresh-1")
 
         await registry.sync()
         self.assertIn("fresh-1", registry.entries)

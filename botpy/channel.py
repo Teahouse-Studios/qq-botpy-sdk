@@ -1,5 +1,9 @@
-from .api import BotAPI
+from typing import TYPE_CHECKING, Any
+
 from .types import channel
+
+if TYPE_CHECKING:
+    from .api import BotAPI
 
 
 class Channel:
@@ -19,9 +23,10 @@ class Channel:
         "event_id",
     )
 
-    def __init__(self, api: BotAPI, event_id, data: channel.ChannelPayload):
+    def __init__(self, api: "BotAPI", event_id: Any, data: channel.ChannelPayload):
         self._api = api
 
+        self.guild_id = data.get("guild_id", None)
         self.id = data.get("id", None)
         self.name = data.get("name", None)
         self.type = data.get("type", None)
@@ -35,4 +40,4 @@ class Channel:
         self.event_id = event_id
 
     def __repr__(self):
-        return str({items: str(getattr(self, items)) for items in self.__slots__ if not items.startswith('_')})
+        return str({items: str(getattr(self, items)) for items in self.__slots__ if not items.startswith("_")})

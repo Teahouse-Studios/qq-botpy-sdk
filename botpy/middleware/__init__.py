@@ -1,16 +1,19 @@
 """统一入站消息的可组合中间件。"""
 
 from .base import (
+    ClientProtocol,
     Middleware,
     MiddlewareContext,
     NextCallable,
     create_middleware_context,
+    resolve_client_app_id,
     resolve_policy,
     run_middleware_chain,
 )
 from .builtin import content_sanitizer, error_handler, message_filter
 from .commands import ParsedCommand, SlashCommand, SlashCommandRouter, slash_command
 from .conversation import (
+    DEFAULT_MAX_HISTORY_GROUPS,
     HistoryEntry,
     HistoryStore,
     MemoryHistoryStore,
@@ -22,11 +25,14 @@ from .conversation import (
     history_buffer,
     quote_ref,
 )
-from .control import RateLimitTier, concurrency_guard, rate_limiter
+from .control import DEFAULT_RATE_LIMIT_MAX_KEYS, RateLimitTier, concurrency_guard, rate_limiter
 from .policy import MentionDecision, ScopePolicy, access_policy, mention_gate
 from .typing import typing_indicator
 
 __all__ = (
+    "ClientProtocol",
+    "DEFAULT_MAX_HISTORY_GROUPS",
+    "DEFAULT_RATE_LIMIT_MAX_KEYS",
     "Middleware",
     "MiddlewareContext",
     "HistoryEntry",
@@ -54,6 +60,7 @@ __all__ = (
     "mention_gate",
     "rate_limiter",
     "quote_ref",
+    "resolve_client_app_id",
     "resolve_policy",
     "run_middleware_chain",
     "slash_command",

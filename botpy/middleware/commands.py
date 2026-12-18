@@ -1,9 +1,12 @@
-import inspect
-import re
 from dataclasses import dataclass
+import re
 from typing import Any, Callable, Iterable, Literal, Optional, Union
 
-from .base import Middleware, MiddlewareContext
+from .._internal.async_utils import maybe_await
+from .base import MiddlewareContext
+
+_ANY_MENTION_RE = re.compile(r"<@!?[^>]+>\s*")
+_COMMAND_BODY_RE = re.compile(r"(\S+)(?:\s+(.*))?")
 
 
 @dataclass(frozen=True)
@@ -42,7 +45,7 @@ class SlashCommandRouter:
     ) -> None:
         self.prefixes = tuple(prefixes)
         if not self.prefixes or any(not prefix for prefix in self.prefixes):
-            raise ValueError("slash command prefixes must not be empty")
+            raise ValueError("斜杠命令前缀不能为空")
         self.catch_errors = catch_errors
         self.allow_from = frozenset(allow_from)
         self.require_mention_in_group = require_mention_in_group
@@ -62,11 +65,11 @@ class SlashCommandRouter:
     def register(self, command: SlashCommand) -> None:
         names = (command.name,) if isinstance(command.name, str) else command.name
         if not names or any(not name.strip() for name in names):
-            raise ValueError("slash command name must not be empty")
+            raise ValueError("斜杠命令名称不能为空")
         for name in names:
             key = name.lower()
             if key in self._registry:
-                raise ValueError(f'duplicate slash command name "{name}"')
+                raise ValueError(f"斜杠命令名称“{name}”重复")
         for name in names:
             self._registry[name.lower()] = command
 
@@ -88,10 +91,10 @@ class SlashCommandRouter:
         if not content:
             await next_call()
             return
-        cleaned = re.sub(r"<@!?[^>]+>\s*", "", content).strip()
+        cleaned = _ANY_MENTION_RE.sub("", content).strip()
 
         if self.require_mention_in_group and context.reply_target.scope == "group":
-            mention = context.state.get("mention")
+            mention = context.mention if context.mention is not None else context.state.get("mention")
             was_mentioned = getattr(mention, "was_mentioned", False)
             was_mentioned = was_mentioned or context.message.event_type == "GROUP_AT_MESSAGE_CREATE"
             mentions = context.message.metadata.get("mentions")
@@ -107,7 +110,7 @@ class SlashCommandRouter:
         if prefix is None:
             await next_call()
             return
-        match = re.fullmatch(r"(\S+)(?:\s+(.*))?", cleaned[len(prefix) :])
+        match = _COMMAND_BODY_RE.fullmatch(cleaned[len(prefix) :])
         if match is None:
             await next_call()
             return
@@ -124,39 +127,39 @@ class SlashCommandRouter:
 
         raw = match.group(2) or ""
         parsed = ParsedCommand(name=name, args=tuple(raw.split()) if raw else (), raw=raw)
-        context.state["command"] = parsed
         context.command = parsed
+        context.state["command"] = parsed
 
         if not _scope_matches(command.scope, context.reply_target.scope):
             label = "私聊" if command.scope in ("c2c", "dm") else "群聊或频道"
-            await self._send_result(context, f"该指令仅限{label}使用")
+            await self._send_result(context, f"该命令仅限{label}使用")
             context.stop(f"command:scope-denied:{name}")
             return
 
         if command.authorized is not None:
-            authorization = await _maybe_await(command.authorized(context))
+            authorization = await maybe_await(command.authorized(context))
             if authorization is not True:
-                result = authorization if isinstance(authorization, str) else "⚠️ 无权限执行此命令"
+                result = authorization if isinstance(authorization, str) else "无权限执行此命令"
                 await self._send_result(context, result)
                 context.stop(f"command:unauthorized:{name}")
                 return
 
         try:
-            result = await _maybe_await(command.handler(context))
+            result = await maybe_await(command.handler(context))
             await self._send_result(context, result)
         except Exception as exc:
             if not self.catch_errors:
                 context.stop(f"command:error:{name}")
                 raise
-            context.log.error('[botpy] Slash Command "%s" 执行失败: %s', name, exc)
-            await self._send_result(context, f"Error: {exc}")
+            context.log.error("[botpy] 斜杠命令“%s”执行失败：%s", name, exc)
+            await self._send_result(context, f"命令执行失败：{exc}")
         context.stop(f"command:matched:{name}")
 
     async def _send_result(self, context: MiddlewareContext, result: CommandResult) -> None:
         if result is None:
             return
         if self.on_result is not None:
-            await _maybe_await(self.on_result(context, result))
+            await maybe_await(self.on_result(context, result))
             return
         if isinstance(result, str):
             content = result
@@ -189,7 +192,3 @@ def _scope_matches(command_scope: CommandScope, message_scope: str) -> bool:
     if command_scope == "c2c":
         return message_scope in ("c2c", "dm")
     return command_scope == message_scope
-
-
-async def _maybe_await(value: Any) -> Any:
-    return await value if inspect.isawaitable(value) else value

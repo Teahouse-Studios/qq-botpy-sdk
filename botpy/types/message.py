@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
-from enum import Enum
+from enum import Enum, IntEnum
 from typing import List, Literal, TypedDict
 
 from .gateway import ARKData, ARKType, ArkData, ArkType, MessageExtras, MessagePayload, MsgElement  # noqa: F401
-from .inline import Keyboard, KeyboardContent
+from .inline import Keyboard, KeyboardContent  # noqa: F401
 
 
 class Attachment(TypedDict):
@@ -11,7 +11,7 @@ class Attachment(TypedDict):
 
 
 class Thumbnail(TypedDict):
-    url: str  # 图片地址
+    url: str  # 缩略图地址。
 
 
 class EmbedField(TypedDict):
@@ -19,10 +19,10 @@ class EmbedField(TypedDict):
 
 
 class Embed(TypedDict, total=False):
-    title: str  # 标题
-    prompt: str  # 消息弹窗内容
-    thumbnail: Thumbnail  # 缩略图
-    fields: List[EmbedField]  # 消息创建时间
+    title: str  # 标题。
+    prompt: str  # 消息弹窗内容。
+    thumbnail: Thumbnail  # 缩略图。
+    fields: List[EmbedField]  # 字段列表。
 
 
 class ArkObjKv(TypedDict):
@@ -70,6 +70,12 @@ class InputNotify(TypedDict, total=False):
     input_second: int
 
 
+class SuggestPrompt(TypedDict):
+    """单聊消息与流式消息中的单条自动建议项。"""
+
+    text: str
+
+
 class MessageMarkdownParams(TypedDict):
     key: str
     values: List[str]
@@ -80,24 +86,21 @@ class MarkdownPayload(TypedDict, total=False):
     custom_template_id: str
     params: List[MessageMarkdownParams]
     content: str
-    # 是否校验 Markdown 图片转存结果；为 True 时转存失败会直接报错，默认 False
+    # 是否校验 Markdown 图片转存结果。为 True 时转存失败会直接报错，默认为 False。
     force_verify_image_resource: bool
 
 
-class KeyboardPayload(TypedDict, total=False):
-    id: str
-    content: KeyboardContent
-    small: bool
+KeyboardPayload = Keyboard
 
 
 class _MediaOptionalFields(TypedDict, total=False):
-    raw_url: str  # 临时直链，可用于 Markdown 图片等内容；仅在平台返回时存在，随 ttl 过期
+    raw_url: str  # 临时直接链接，可用于 Markdown 图片等内容，仅在平台返回时存在并随 ttl 过期。
 
 
 class Media(_MediaOptionalFields):
-    file_uuid: str  # 文件ID
-    file_info: str  # 文件信息，用于发消息接口的media字段使用
-    ttl: int  # 有效期，标识剩余多少秒到期，到期后 file_info 失效，当等于 0 时，表示可长期使用
+    file_uuid: str  # 文件 ID。
+    file_info: str  # 文件信息，用于发送消息接口的 media 字段。
+    ttl: int  # 剩余有效秒数，到期后 file_info 失效，等于 0 表示长期有效。
 
 
 class Message(MessagePayload):
@@ -112,6 +115,7 @@ class Message(MessagePayload):
     card: MessageCard
     input_notify: InputNotify
     is_wakeup: bool
+    suggest_prompt: List[SuggestPrompt]
 
 
 class TypesEnum(Enum):
@@ -128,7 +132,7 @@ class MessagesPager(TypedDict):
 
 
 class DmsPayload(TypedDict):
-    guild_id: str  # 注意，这里是私信会话的guild_id， 每个私信会话居然是个单独的guild
+    guild_id: str  # 频道私聊会话的 guild_id，每个频道私聊会话对应独立 guild。
     channel_id: str
     creat_time: str
 
@@ -155,17 +159,43 @@ class DeletedMessageInfo(TypedDict):
     op_user: DeletionOperator
 
 
-class FileType(Enum):
+class MediaFileType(IntEnum):
+    """QQ 开放平台媒体上传 ``file_type``。"""
+
+    IMAGE = 1
+    VIDEO = 2
+    VOICE = 3
+    FILE = 4
+    # 保留小写名称别名以维持兼容。
     image = 1
     video = 2
     audio = 3
     file = 4
 
 
-class GroupMessageType(Enum):
+FileType = MediaFileType
+
+
+class MessageType(IntEnum):
+    """QQ 开放平台 ``msg_type``。"""
+
+    TEXT = 0
+    TEXT_IMAGE = 1
+    MARKDOWN = 2
+    ARK = 3
+    EMBED = 4
+    INPUT_NOTIFY = 6
+    MEDIA = 7
+    CARD = 8
+    # 保留小写名称别名以维持兼容。
     text = 0
     text_image = 1
     markdown = 2
     ark = 3
     embed = 4
+    input_notify = 6
     media = 7
+    card = 8
+
+
+GroupMessageType = MessageType

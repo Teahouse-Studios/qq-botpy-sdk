@@ -31,9 +31,7 @@ async def send_self_defined_keyboard(api: BotAPI, message: Message):
 
 
 def build_a_demo_keyboard() -> Keyboard:
-    """
-    创建一个只有一行且该行只有一个 button 的键盘
-    """
+    """创建一个包含 1 行、1 个按钮的示例键盘。"""
     button1 = Button(
         id="1",
         small=True,
@@ -52,7 +50,7 @@ def build_a_demo_keyboard() -> Keyboard:
 
 
 if __name__ == "__main__":
-    # async的异步接口的使用示例
+    # 异步接口使用示例。
     intents = botpy.Intents(public_guild_messages=True)
     client = MyClient(intents=intents)
     client.run(appid=test_config["appid"], secret=test_config["secret"])

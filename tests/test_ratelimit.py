@@ -126,7 +126,10 @@ class RouteMatchingTests(unittest.TestCase):
             ("POST", "/v2/users/ZZZ/stream_messages"): "POST /v2/users/{}/stream_messages",
             ("GET", "/gateway/bot"): "GET /gateway/bot",
             ("PUT", "/v2/panels/xyz/target"): "PUT /v2/panels/{}/target",
-            ("GET", "/channels/1/messages/2/reactions/3/4"): None,
+            ("GET", "/channels/1/messages/2/reactions/3/4"): "GET /channels/{}/messages/{}/reactions/{}/{}",
+            ("POST", "/v2/media-images/prepare"): "POST /v2/media-images/prepare",
+            ("DELETE", "/v2/media-images/img-1/delete"): "DELETE /v2/media-images/{}/delete",
+            ("GET", "/unknown/path/1/2/3"): None,
         }
         for (method, path), expected in cases.items():
             self.assertEqual(expected, match_route(method, path, DEFAULT_ROUTE_RULES), f"{method} {path}")
@@ -1247,25 +1250,64 @@ class SessionSettings:
 class SendTimingRegressionTests(unittest.IsolatedAsyncioTestCase):
     """断言真实发出时刻，而不只是断言桶的剩余令牌或并发数量。"""
 
-    async def test_concurrency_slot_does_not_stack_rate_tokens(self):
-        """并发槽位必须在限流之前获取，否则等待槽位期间会堆积令牌并成串发出。"""
+    async def test_concurrency_slot_does_not_block_fast_route_while_slow_route_waits(self):
+        """低频路由排队等待令牌期间不得占用并发槽位，避免跨路由队头阻塞，同时限制实际并发请求数。"""
 
         clock = VirtualClock()
         limiter = RateLimiter(
             clock=clock,
             sleep=clock.sleep,
             max_concurrency=1,
-            route_rules={"GET /demo": RouteRule((RateLimitBudget(1, 1.0),))},
+            route_rules={
+                "GET /slow": RouteRule((RateLimitBudget(1, 10.0),)),
+                "GET /fast": RouteRule((RateLimitBudget(100, 1.0),)),
+            },
         )
-        session = SessionSettings(clock, first_duration=4.0)
-        client = ApiClient(FakeTokenProvider(), session=session, rate_limiter=limiter)
+        in_flight = 0
+        max_in_flight = 0
+        completed_routes = []
 
-        tasks = [asyncio.create_task(client.request("GET", "/demo")) for _ in range(5)]
-        await drive(clock, tasks, horizon=60)
+        class TrackingSession:
+            is_closed = False
 
-        gaps = [round(session.calls[index + 1] - session.calls[index], 3) for index in range(len(session.calls) - 1)]
-        # 令牌速率 1/s：除首个慢请求占住槽位的那一段外，其余发送间隔不得小于 1 秒。
-        self.assertTrue(all(gap >= 0.99 for gap in gaps), gaps)
+            async def request(self, method, url, **kwargs):
+                nonlocal in_flight, max_in_flight
+                in_flight += 1
+                max_in_flight = max(max_in_flight, in_flight)
+                try:
+                    await clock.sleep(0.05)
+                    completed_routes.append((url.rsplit("/", 1)[-1], round(clock.now, 2)))
+                finally:
+                    in_flight -= 1
+
+                class Response:
+                    status_code = 200
+                    headers = {}
+                    text = "{}"
+
+                return Response()
+
+            async def close(self):
+                self.is_closed = True
+
+        client = ApiClient(FakeTokenProvider(), session=TrackingSession(), rate_limiter=limiter)
+
+        # 先消耗 /slow 唯一令牌，令第 2 个 /slow 请求进入 10 秒令牌等待。
+        warmup = asyncio.create_task(client.request("GET", "/slow"))
+        await drive(clock, [warmup], horizon=5)
+
+        slow_waiting = asyncio.create_task(client.request("GET", "/slow"))
+        for _ in range(10):
+            await asyncio.sleep(0)
+        fast_request = asyncio.create_task(client.request("GET", "/fast"))
+        await drive(clock, [fast_request], horizon=5)
+
+        # /fast 必须在 /slow 结束 10 秒等待之前完成。
+        self.assertEqual(["slow", "fast"], [route for route, _ts in completed_routes])
+        self.assertLess(completed_routes[1][1], 1.0)
+        self.assertFalse(slow_waiting.done())
+        await drive(clock, [slow_waiting], horizon=30)
+        self.assertEqual(1, max_in_flight)
 
     async def test_multi_channel_waits_keep_the_bot_dimension_rate(self):
         """先耗尽单关系配额，再各发一条：Bot 维度 1/s 的间隔必须保持。"""

@@ -2,12 +2,7 @@
 from typing import TypedDict, Literal
 
 
-"""
-START = 0
-PAUSE = 1
-RESUME = 2
-STOP = 3
-"""
+# 音频播放状态取值分别为 0（开始）、1（暂停）、2（继续）、3（停止）。
 AudioStatus = Literal[0, 1, 2, 3]
 
 PublicAudioType = Literal[2, 5]

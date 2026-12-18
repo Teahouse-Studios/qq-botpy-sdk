@@ -1,16 +1,18 @@
 import base64
-import inspect
+from collections import OrderedDict
+from dataclasses import replace
+from functools import lru_cache
 import json
 import re
 import time
-from collections import OrderedDict
-from dataclasses import replace
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Pattern
 
-from .base import Middleware, MiddlewareContext
+from .._internal.async_utils import maybe_await
+from .base import Middleware, MiddlewareContext, resolve_client_app_id
 
 
 _MENTION_RE = re.compile(r"<@!?\d+>\s*")
+_WHITESPACE_RE = re.compile(r"\s+")
 _OLD_FACE_RE = re.compile(r"\[<face,id=(\d+)/?>]")
 _NEW_FACE_RE = re.compile(r'<faceType=\d+,faceId="[^"]*",ext="([^"]*)">')
 _FACE_EMOJI = {
@@ -34,6 +36,11 @@ _FACE_EMOJI = {
 }
 
 
+@lru_cache(maxsize=256)
+def _bot_mention_regex(bot_id: str) -> Pattern[str]:
+    return re.compile(rf"<@!?{re.escape(bot_id)}>\s*")
+
+
 def message_filter(
     *,
     skip_self_echo: bool = True,
@@ -44,9 +51,9 @@ def message_filter(
     """过滤机器人自身消息，并在时间窗口内按消息 ID 去重。"""
 
     if window_seconds < 0:
-        raise ValueError("window_seconds must be non-negative")
+        raise ValueError("window_seconds 必须大于或等于 0")
     if max_size < 1:
-        raise ValueError("max_size must be positive")
+        raise ValueError("max_size 必须大于 0")
 
     seen: "OrderedDict[str, float]" = OrderedDict()
 
@@ -85,7 +92,7 @@ def content_sanitizer(
     bot_id: Optional[str] = None,
     transform: Optional[Callable[[str, MiddlewareContext], str]] = None,
 ) -> Middleware:
-    """清理 QQ mention、表情标签和多余空白，并允许自定义文本转换。"""
+    """清理 QQ 提及标记、表情标签和多余空白，并支持自定义文本转换。"""
 
     async def middleware(context: MiddlewareContext, next_call) -> None:
         content = context.message.content or ""
@@ -93,10 +100,9 @@ def content_sanitizer(
         if strip_all_mentions:
             content = _MENTION_RE.sub("", content)
         elif strip_bot_mention:
-            resolved_bot_id = bot_id or getattr(context.client, "_appid", None)
+            resolved_bot_id = bot_id or resolve_client_app_id(context.client)
             if resolved_bot_id:
-                mention = re.compile(rf"<@!?{re.escape(str(resolved_bot_id))}>\s*")
-                content = mention.sub("", content)
+                content = _bot_mention_regex(str(resolved_bot_id)).sub("", content)
 
         if parse_face_tags:
             content = _OLD_FACE_RE.sub(lambda match: _FACE_EMOJI.get(match.group(1), ""), content)
@@ -106,11 +112,12 @@ def content_sanitizer(
             content = _NEW_FACE_RE.sub("", content)
 
         if collapse_whitespace:
-            content = re.sub(r"\s+", " ", content)
+            content = _WHITESPACE_RE.sub(" ", content)
         content = content.strip()
         if transform is not None:
             content = transform(content, context)
 
+        context.normalized_text = content
         context.message = replace(context.message, content=content)
         await next_call()
 
@@ -123,7 +130,7 @@ def error_handler(
     rethrow: bool = False,
     predicate: Optional[Callable[[Exception], bool]] = None,
 ) -> Middleware:
-    """捕获下游异常；可记录、自定义处理，并选择是否继续抛出。"""
+    """捕获下游异常并记录日志，支持自定义错误处理及配置是否继续向上抛出。"""
 
     async def middleware(context: MiddlewareContext, next_call) -> None:
         try:
@@ -132,14 +139,12 @@ def error_handler(
             if predicate is not None and not predicate(exc):
                 raise
 
-            context.logger.error("[botpy] 消息中间件处理失败: %s", exc)
+            context.logger.error("[botpy] 消息中间件处理失败：%s", exc)
             if handler is not None:
                 try:
-                    result = handler(exc, context)
-                    if inspect.isawaitable(result):
-                        await result
+                    await maybe_await(handler(exc, context))
                 except Exception as handler_error:
-                    context.logger.error("[botpy] 中间件错误处理器执行失败: %s", handler_error)
+                    context.logger.error("[botpy] 中间件错误处理器执行失败：%s", handler_error)
             if rethrow:
                 raise
 

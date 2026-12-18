@@ -1,0 +1,87 @@
+name: Deploy Docs
+
+# 文档站点在默认分支推送、拉取请求校验与手动触发时构建。
+# 拉取请求仅验证文档生成、断链检查与静态构建，不触发 GitHub Pages 部署。
+permissions:
+  contents: read
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+    branches:
+      - master
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build documentation site
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          # 主题位于 vendor/akari-bot-docs-template 子模块，构建阶段需要一并拉取主题文件与锁文件。
+          submodules: recursive
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          # Node 版本要求由主题清单 docs-theme.json 声明，缓存键与主题 package-lock.json 保持一致。
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: vendor/akari-bot-docs-template/package-lock.json
+
+      - name: Run docs generator unit tests
+        shell: bash
+        run: python tests/test_docs_generator.py -v
+
+      - name: Configure Pages
+        if: github.event_name != 'pull_request'
+        id: pages
+        uses: actions/configure-pages@v5
+
+      - name: Build documentation site
+        shell: bash
+        env:
+          # 发布事件使用 Pages 分配的基础路径，拉取请求构建默认按项目子路径校验。
+          DOCS_BASE: ${{ github.event_name == 'pull_request' && format('/{0}/', github.event.repository.name) || format('{0}/', steps.pages.outputs.base_path) }}
+        run: |
+          python scripts/docs_generator.py build --base "$DOCS_BASE"
+          test -f docs/_build/site/index.html
+
+      - name: Upload Pages artifact
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs/_build/site
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    # 单独拆分发布任务，为 Pages 产物接口提供足够的调度间隔。
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    # 同一时间仅允许 1 个发布任务进入 GitHub Pages 环境，新的发布排队等待。
+    concurrency:
+      group: docs-pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

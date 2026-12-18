@@ -68,8 +68,55 @@ class UniversalMessageTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 Client(Intents.none(), bot_log=None, gateway_send_timeout=value)
 
-    async def test_send_waits_for_all_gateway_shards_to_resume(self):
+    async def test_send_uses_shard_level_readiness_by_default(self):
         client = Client(Intents.none(), bot_log=None, gateway_send_timeout=1)
+        http = type(
+            "RecordingApiHttp",
+            (),
+            {
+                "calls": [],
+                "request": self._record_http_request,
+            },
+        )()
+        client.api._http = http
+        pool = ConnectionSession(
+            max_async=2,
+            connect=lambda session: None,
+            dispatch=lambda *args: None,
+            loop=asyncio.get_running_loop(),
+        )
+        first = {"shards": {"shard_id": 0, "shard_count": 2}}
+        second = {"shards": {"shard_id": 1, "shard_count": 2}}
+        pool.add(first)
+        pool.add(second)
+        pool.mark_ready(first)
+        pool.record_target_shard("group", "group-on-shard-0", 0)
+        pool.record_target_shard("group", "group-on-shard-1", 1)
+        client._connection = pool
+
+        # 分片 0 就绪时，分片 0 目标与未知目标不会被分片 1 重连阻塞。
+        immediate = await client.send_markdown(ReplyTarget(scope="group", target_id="group-on-shard-0"), "# shard 0")
+        unmapped = await client.send_markdown(ReplyTarget(scope="group", target_id="group-unmapped"), "# any shard")
+        self.assertEqual({"id": "sent"}, immediate)
+        self.assertEqual({"id": "sent"}, unmapped)
+        self.assertEqual(2, len(http.calls))
+
+        # 目标归属尚未就绪的分片 1 时，仍需要等待分片 1 恢复就绪。
+        sending = asyncio.create_task(
+            client.send_markdown(ReplyTarget(scope="group", target_id="group-on-shard-1"), "# queued")
+        )
+        await asyncio.sleep(0)
+        self.assertFalse(sending.done())
+        self.assertEqual(2, len(http.calls))
+
+        pool.mark_ready(second)
+        result = await sending
+
+        self.assertEqual({"id": "sent"}, result)
+        self.assertEqual(3, len(http.calls))
+
+    async def test_send_waits_for_all_gateway_shards_when_policy_is_all(self):
+        client = Client(Intents.none(), bot_log=None, gateway_send_timeout=1, gateway_ready_policy="all")
         http = type(
             "RecordingApiHttp",
             (),

@@ -1,5 +1,7 @@
-from typing import Dict
-from .api import BotAPI
+from typing import TYPE_CHECKING, Any, Dict
+
+if TYPE_CHECKING:
+    from .api import BotAPI
 
 
 class GroupManageEvent:
@@ -12,7 +14,7 @@ class GroupManageEvent:
         "union_group_openid",
     )
 
-    def __init__(self, api: BotAPI, event_id, data: Dict):
+    def __init__(self, api: "BotAPI", event_id: Any, data: Dict):
         self._api = api
         self.event_id = event_id
         self.timestamp = data.get("timestamp", None)
@@ -32,7 +34,7 @@ class C2CManageEvent:
         "openid",
     )
 
-    def __init__(self, api: BotAPI, event_id, data: Dict):
+    def __init__(self, api: "BotAPI", event_id: Any, data: Dict):
         self._api = api
         self.event_id = event_id
         self.timestamp = data.get("timestamp", None)
@@ -53,7 +55,7 @@ class GroupMemberEvent:
         "union_group_openid",
     )
 
-    def __init__(self, api: BotAPI, event_id, data: Dict):
+    def __init__(self, api: "BotAPI", event_id: Any, data: Dict):
         self._api = api
         self.event_id = event_id
         self.timestamp = data.get("timestamp", None)
@@ -67,7 +69,7 @@ class GroupMemberEvent:
 
 
 class GroupBotProactiveMsgChangeEvent:
-    """GROUP_BOT_PROACTIVE_MSG_CHANGE：机器人主动消息开关变更。"""
+    """机器人主动消息开关变更事件（``GROUP_BOT_PROACTIVE_MSG_CHANGE``）。"""
 
     __slots__ = (
         "_api",
@@ -80,7 +82,7 @@ class GroupBotProactiveMsgChangeEvent:
         "previous_allow_proactive_msg",
     )
 
-    def __init__(self, api: BotAPI, event_id, data: Dict):
+    def __init__(self, api: "BotAPI", event_id: Any, data: Dict):
         self._api = api
         self.event_id = event_id
         self.timestamp = data.get("timestamp", None)
@@ -95,7 +97,7 @@ class GroupBotProactiveMsgChangeEvent:
 
 
 class GroupBotRecvScopeChangeEvent:
-    """GROUP_BOT_RECV_SCOPE_CHANGE：机器人接收消息范围变更。"""
+    """机器人接收消息范围变更事件（``GROUP_BOT_RECV_SCOPE_CHANGE``）。"""
 
     __slots__ = (
         "_api",
@@ -108,7 +110,7 @@ class GroupBotRecvScopeChangeEvent:
         "previous_recv_msg_setting",
     )
 
-    def __init__(self, api: BotAPI, event_id, data: Dict):
+    def __init__(self, api: "BotAPI", event_id: Any, data: Dict):
         self._api = api
         self.event_id = event_id
         self.timestamp = data.get("timestamp", None)
@@ -123,7 +125,7 @@ class GroupBotRecvScopeChangeEvent:
 
 
 class GroupMemberRoleChangeEvent:
-    """GROUP_MEMBER_ROLE_CHANGE：群成员角色变更。"""
+    """群成员角色变更事件（``GROUP_MEMBER_ROLE_CHANGE``）。"""
 
     __slots__ = (
         "_api",
@@ -137,7 +139,7 @@ class GroupMemberRoleChangeEvent:
         "admin_permissions",
     )
 
-    def __init__(self, api: BotAPI, event_id, data: Dict):
+    def __init__(self, api: "BotAPI", event_id: Any, data: Dict):
         self._api = api
         self.event_id = event_id
         self.timestamp = data.get("timestamp", None)
@@ -153,7 +155,7 @@ class GroupMemberRoleChangeEvent:
 
 
 class GroupBotPermissionChangeEvent:
-    """GROUP_BOT_PERMISSION_CHANGE：机器人管理员权限变更。"""
+    """机器人管理员权限变更事件（``GROUP_BOT_PERMISSION_CHANGE``）。"""
 
     __slots__ = (
         "_api",
@@ -165,7 +167,7 @@ class GroupBotPermissionChangeEvent:
         "changes",
     )
 
-    def __init__(self, api: BotAPI, event_id, data: Dict):
+    def __init__(self, api: "BotAPI", event_id: Any, data: Dict):
         self._api = api
         self.event_id = event_id
         self.timestamp = data.get("timestamp", None)
@@ -196,7 +198,7 @@ class GroupJoinRequestEvent:
         "auto_approved",
     )
 
-    def __init__(self, api: BotAPI, event_id, data: Dict):
+    def __init__(self, api: "BotAPI", event_id: Any, data: Dict):
         self._api = api
         self.event_id = event_id
         self.group_openid = data.get("group_openid", None)
@@ -216,7 +218,7 @@ class GroupJoinRequestEvent:
         """通过当前入群申请。"""
 
         if not self.group_openid or not self.member_openid:
-            raise ValueError("group_openid and member_openid are required to approve a join request")
+            raise ValueError("通过入群申请需要提供 group_openid 和 member_openid")
         return await self._api.approve_group_join_request(
             self.group_openid,
             self.member_openid,
@@ -224,10 +226,10 @@ class GroupJoinRequestEvent:
         )
 
     async def decline(self, *, reject_reason=None, add_to_member_blacklist=False):
-        """拒绝当前入群申请，并可同时加入群黑名单。"""
+        """拒绝当前入群申请，并可选择同时加入群黑名单。"""
 
         if not self.group_openid or not self.member_openid:
-            raise ValueError("group_openid and member_openid are required to decline a join request")
+            raise ValueError("拒绝入群申请需要提供 group_openid 和 member_openid")
         return await self._api.decline_group_join_request(
             self.group_openid,
             self.member_openid,

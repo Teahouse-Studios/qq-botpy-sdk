@@ -30,7 +30,7 @@ class ChannelSubType(Enum):
 class PrivateType(Enum):
     PUBLIC = 0  # 公开频道
     ADMIN = 1  # 管理员和群主可见
-    SPECIFIED_USER = 2  # 群主管理员+指定成员，可使用 修改子频道权限接口 指定成员
+    SPECIFIED_USER = 2  # 群主、管理员与指定成员可见，可通过修改子频道权限接口指定成员。
 
     def __int__(self) -> int:
         return self.value
@@ -39,7 +39,7 @@ class PrivateType(Enum):
 class SpeakPermission(Enum):
     INVALID = 0  # 无效类型
     EVERYONE = 1  # 所有人
-    ADMIN = 2  # 群主管理员+指定成员，可使用 修改子频道权限接口 指定成员
+    ADMIN = 2  # 群主、管理员与指定成员可发言，可通过修改子频道权限接口指定成员。
 
     def __int__(self) -> int:
         return self.value

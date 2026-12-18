@@ -1,9 +1,15 @@
-import inspect
-import re
 from dataclasses import dataclass
+from functools import lru_cache
+import re
 from typing import Any, Awaitable, Callable, Iterable, Literal, Mapping, Optional, Pattern, Union
 
-from .base import Middleware, MiddlewareContext, resolve_policy
+from .._internal.async_utils import maybe_await
+from .base import Middleware, MiddlewareContext, resolve_client_app_id, resolve_policy
+
+
+@lru_cache(maxsize=256)
+def _mention_search_regex(app_id: str) -> Pattern[str]:
+    return re.compile(rf"<@!?{re.escape(app_id)}>")
 
 
 AccessMatcher = Union[
@@ -22,7 +28,7 @@ class ScopePolicy:
 
     def __post_init__(self) -> None:
         if self.mode not in ("open", "allowlist", "disabled"):
-            raise ValueError("scope policy mode must be 'open', 'allowlist', or 'disabled'")
+            raise ValueError("作用域策略的 mode 必须为 'open'、'allowlist' 或 'disabled'")
         object.__setattr__(self, "allow", _coerce_matchers(self.allow))
         object.__setattr__(self, "deny", _coerce_matchers(self.deny))
 
@@ -42,7 +48,7 @@ def access_policy(
     guild: Optional[Union[ScopePolicy, Mapping[str, Any]]] = None,
     on_block: Optional[Callable[[MiddlewareContext, str], Any]] = None,
 ) -> Middleware:
-    """按私聊、群聊和频道作用域执行 allow/deny 访问策略。"""
+    """按私聊、群聊和频道作用域执行 ``allow`` 与 ``deny`` 访问策略。"""
 
     policies = {
         "c2c": _coerce_scope_policy(c2c),
@@ -68,7 +74,7 @@ def access_policy(
         allowed, reason = await _evaluate_scope(policy, identifier, context)
         if not allowed:
             if on_block is not None:
-                await _maybe_await(on_block(context, reason))
+                await maybe_await(on_block(context, reason))
             context.stop(f"access:{reason}")
             return
         await next_call()
@@ -86,13 +92,14 @@ def mention_gate(
     passthrough: bool = False,
     resolve_config: Optional[Callable[[MiddlewareContext], Mapping[str, bool]]] = None,
 ) -> Middleware:
-    """判断群消息是否明确提及机器人，并将决定写入 ``state['mention']``。"""
+    """判断群消息是否明确提及机器人，并将判定结果写入 ``state['mention']``。"""
 
     async def middleware(context: MiddlewareContext, next_call) -> None:
         scope = context.reply_target.scope
         if scope != "group":
             should_answer = always_answer_c2c or scope not in ("c2c", "dm")
             decision = MentionDecision(True, False, should_answer, "passthrough")
+            context.mention = decision
             context.state["mention"] = decision
             if not should_answer and not passthrough:
                 await _notify_skip(on_skip, context, decision)
@@ -119,9 +126,9 @@ def mention_gate(
         structured_mention = isinstance(mentions, list) and any(
             isinstance(item, Mapping) and item.get("is_you") is True for item in mentions
         )
-        app_id = str(getattr(context.client, "_appid", "") or "")
+        app_id = resolve_client_app_id(context.client) or ""
         content_mention = bool(
-            app_id and re.search(rf"<@!?{re.escape(app_id)}>", context.message.content or "")
+            app_id and _mention_search_regex(app_id).search(context.message.content or "")
         )
         was_mentioned = (
             context.message.event_type == "GROUP_AT_MESSAGE_CREATE"
@@ -130,7 +137,7 @@ def mention_gate(
         )
         implicit = False
         if is_implicit_mention is not None:
-            implicit = bool(await _maybe_await(is_implicit_mention(context)))
+            implicit = bool(await maybe_await(is_implicit_mention(context)))
 
         should_answer = not effective_required or was_mentioned or implicit
         reason: Literal["no_mention", "other_mention", "passthrough"]
@@ -140,6 +147,7 @@ def mention_gate(
                 reason = "other_mention"
 
         decision = MentionDecision(was_mentioned, implicit, should_answer, reason)
+        context.mention = decision
         context.state["mention"] = decision
         if not should_answer:
             await _notify_skip(on_skip, context, decision)
@@ -157,7 +165,7 @@ def _coerce_scope_policy(value: Optional[Union[ScopePolicy, Mapping[str, Any]]])
     if isinstance(value, ScopePolicy):
         return value
     if not isinstance(value, Mapping):
-        raise TypeError("scope policy must be ScopePolicy or a mapping")
+        raise TypeError("作用域策略必须为 ScopePolicy 实例或映射对象")
     return ScopePolicy(
         mode=value.get("mode", "open"),
         allow=value.get("allow") or (),
@@ -201,15 +209,11 @@ async def _matches_any(
             return True
         if isinstance(matcher, re.Pattern) and matcher.search(identifier):
             return True
-        if callable(matcher) and bool(await _maybe_await(matcher(context))):
+        if callable(matcher) and bool(await maybe_await(matcher(context))):
             return True
     return False
 
 
 async def _notify_skip(callback, context, decision) -> None:
     if callback is not None:
-        await _maybe_await(callback(context, decision))
-
-
-async def _maybe_await(value: Any) -> Any:
-    return await value if inspect.isawaitable(value) else value
+        await maybe_await(callback(context, decision))

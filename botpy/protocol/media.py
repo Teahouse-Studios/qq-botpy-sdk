@@ -1,12 +1,14 @@
 import asyncio
 import hashlib
-import inspect
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Mapping, Optional, Protocol, Union
+from typing import Any, Awaitable, Callable, Mapping, Optional, Protocol, Tuple, Union
 
-from .. import logging
+from .._internal.async_utils import maybe_await
+from .._internal.errors import extract_exception_error_code
+from .._internal.fs import sanitize_filename
+from .._internal.logging import get_logger
 from .errors import UploadDailyLimitExceededError
 from .message import CHUNKED_MEDIA_MAX_SIZE, MEDIA_FILE_SIZE_LIMITS, MediaFileType
 from .upload_cache import UploadCache
@@ -69,7 +71,7 @@ class ChunkedMediaUploader:
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.api = api
-        self.logger = logger or logging.get_logger()
+        self.logger = logger or get_logger("botpy.protocol.media")
         self.upload_cache = upload_cache
         self._sleep = sleep
         self._clock = clock
@@ -87,36 +89,34 @@ class ChunkedMediaUploader:
         require_raw_url: bool = False,
     ) -> Mapping[str, Any]:
         if scope not in ("c2c", "group"):
-            raise ValueError("chunked upload is only supported for c2c and group targets")
+            raise ValueError("分片上传仅支持 c2c 和 group 目标")
         if not isinstance(target_id, str) or not target_id:
-            raise ValueError("target_id is required")
+            raise ValueError("必须提供非空 target_id")
         if (data is None) == (local_path is None):
-            raise ValueError("exactly one of data or local_path is required for chunked upload")
+            raise ValueError("分片上传必须在 data 和 local_path 中恰好提供一项")
         if file_name is not None and not isinstance(file_name, str):
-            raise TypeError("file_name must be a string")
+            raise TypeError("file_name 必须为字符串")
         if on_progress is not None and not callable(on_progress):
-            raise TypeError("on_progress must be callable")
+            raise TypeError("on_progress 必须为可调用对象")
         if not isinstance(require_raw_url, bool):
-            raise TypeError("require_raw_url must be a boolean")
+            raise TypeError("require_raw_url 必须为布尔值")
         try:
             normalized_type = MediaFileType(file_type)
         except (TypeError, ValueError) as exc:
-            raise ValueError("file_type must be a valid MediaFileType") from exc
+            raise ValueError("file_type 必须为有效的 MediaFileType") from exc
         if isinstance(file_type, bool):
-            raise ValueError("file_type must be a valid MediaFileType")
+            raise ValueError("file_type 必须为有效的 MediaFileType")
 
         path: Optional[Path] = None
         if data is not None:
             if not isinstance(data, bytes):
-                raise TypeError("data must be bytes")
+                raise TypeError("data 必须为 bytes")
             file_size = len(data)
             display_name = file_name or "file"
             path_label = "<bytes>"
         else:
             path = Path(local_path)
-            if path.is_symlink() or not path.is_file():
-                raise ValueError("local_path must point to a regular file and may not be a symlink")
-            file_size = path.stat().st_size
+            file_size = await asyncio.to_thread(_inspect_local_file, path)
             display_name = file_name or path.name
             path_label = str(path)
 
@@ -130,7 +130,7 @@ class ChunkedMediaUploader:
             cached = self.upload_cache.get_response(hashes.md5, scope, target_id, normalized_type)
             if cached is not None and (not require_raw_url or cached.get("raw_url")):
                 return {**cached, "cached": True}
-        prepare_name = _sanitize_file_name(display_name) if normalized_type == MediaFileType.FILE else display_name
+        prepare_name = sanitize_filename(display_name) if normalized_type == MediaFileType.FILE else display_name
         try:
             prepared = await self.api.post_upload_prepare(
                 scope,
@@ -143,7 +143,7 @@ class ChunkedMediaUploader:
                 md5_10m=hashes.md5_10m,
             )
         except Exception as exc:
-            if _error_code(exc) == UPLOAD_PREPARE_DAILY_LIMIT_CODE:
+            if extract_exception_error_code(exc) == UPLOAD_PREPARE_DAILY_LIMIT_CODE:
                 raise UploadDailyLimitExceededError(path_label, file_size, str(exc)) from exc
             raise
 
@@ -158,15 +158,17 @@ class ChunkedMediaUploader:
                 offset = (part.index - 1) * block_size
                 length = min(block_size, file_size - offset)
                 if length <= 0:
-                    raise ValueError(f"upload part {part.index} points outside the source file")
-                if data is not None:
-                    part_data = data[offset : offset + length]
-                else:
-                    part_data = await asyncio.to_thread(_read_file_part, path, offset, length)
-                if len(part_data) != length:
-                    raise OSError(f"upload source changed while reading part {part.index}")
+                    raise ValueError(f"上传分片 {part.index} 超出源文件范围")
+                # 在工作线程中完成分片读取与 MD5 计算，避免大块数据阻塞事件循环。
+                part_data, part_md5 = await asyncio.to_thread(
+                    _read_and_hash_part,
+                    path,
+                    data,
+                    offset,
+                    length,
+                    part.index,
+                )
 
-                part_md5 = hashlib.md5(part_data).hexdigest()
                 await self.api.put_upload_part(part.presigned_url, part_data, timeout=300)
                 await self._finish_part(
                     scope,
@@ -180,20 +182,18 @@ class ChunkedMediaUploader:
                 completed_parts += 1
                 uploaded_bytes += length
                 if on_progress is not None:
-                    callback_result = on_progress(uploaded_bytes, file_size)
-                    if inspect.isawaitable(callback_result):
-                        await callback_result
+                    await maybe_await(on_progress(uploaded_bytes, file_size))
 
-        for start in range(0, len(parts), concurrency):
-            tasks = [asyncio.create_task(upload_part(part)) for part in parts[start : start + concurrency]]
-            try:
-                await asyncio.gather(*tasks)
-            except BaseException:
-                for task in tasks:
-                    if not task.done():
-                        task.cancel()
-                await asyncio.gather(*tasks, return_exceptions=True)
-                raise
+        # 直接使用信号量并发调度全部分片，避免单个慢分片拖慢整批槽位释放。
+        tasks = [asyncio.create_task(upload_part(part)) for part in parts]
+        try:
+            await asyncio.gather(*tasks)
+        except BaseException:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
 
         completed = await self.api.post_upload_complete(scope, target_id, upload_id=upload_id)
         if self.upload_cache is not None and isinstance(completed, Mapping):
@@ -214,8 +214,7 @@ class ChunkedMediaUploader:
         deadline = self._clock() + retry_timeout
         while True:
             try:
-                # 接口文档示例写 part_index=0、block_size 为字符串，但实际可用接口
-                # 要求 1-based 索引和 JSON 数字；这里以实际接口行为为准发送。
+                # 线上接口要求从 1 开始的分片索引与数字类型 block_size，此处按实际接口约定发送。
                 await self.api.post_upload_part_finish(
                     scope,
                     target_id,
@@ -226,14 +225,14 @@ class ChunkedMediaUploader:
                 )
                 return
             except Exception as exc:
-                if _error_code(exc) != PART_FINISH_RETRYABLE_CODE:
+                if extract_exception_error_code(exc) != PART_FINISH_RETRYABLE_CODE:
                     raise
                 remaining = deadline - self._clock()
                 if remaining <= 0:
                     raise
                 delay = min(PART_FINISH_RETRY_INTERVAL, remaining)
                 self.logger.warning(
-                    "[botpy] 分片 %d 确认暂未就绪，%.1f 秒后重试",
+                    "[botpy] 分片 %d 确认尚未就绪，%.1f 秒后重试",
                     part_index,
                     delay,
                 )
@@ -242,79 +241,91 @@ class ChunkedMediaUploader:
     @staticmethod
     def _validate_size(file_type: MediaFileType, file_size: int) -> None:
         if file_size <= 0:
-            raise ValueError("media file must not be empty")
+            raise ValueError("媒体文件不能为空")
         limit = MEDIA_FILE_SIZE_LIMITS.get(int(file_type), CHUNKED_MEDIA_MAX_SIZE)
         if file_size > limit:
-            raise ValueError(
-                f"media is too large for {file_type.name.lower()}; limit is {limit // (1024 * 1024)} MiB"
-            )
+            raise ValueError(f"{file_type.name.lower()} 类型媒体文件过大，上限为 {limit // (1024 * 1024)} MiB")
+
+
+def _inspect_local_file(path: Path) -> int:
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("local_path 必须指向常规文件且不得为符号链接")
+    return path.stat().st_size
+
+
+def _read_and_hash_part(
+    path: Optional[Path],
+    data: Optional[bytes],
+    offset: int,
+    length: int,
+    part_index: int,
+) -> Tuple[bytes, str]:
+    if data is not None:
+        part_data = data[offset : offset + length]
+    else:
+        assert path is not None
+        part_data = _read_file_part(path, offset, length)
+    if len(part_data) != length:
+        raise OSError(f"读取分片 {part_index} 期间源文件发生变更")
+    return part_data, hashlib.md5(part_data).hexdigest()
 
 
 def _parse_prepare_response(
     response: Mapping[str, Any],
     file_size: int,
 ) -> tuple[str, int, list[_UploadPart], int, float]:
-    """解析 ``upload_prepare`` 响应，兼容平台实际返回的多种字段形态。
-
-    平台文档与线上实现存在差异，这里统一按“宽进严出”处理：
-
-    - ``block_size`` 既可能是整数，也可能是 ``"10485760"`` 这样的字符串；
-      也可能与 ``concurrency`` / ``retry_timeout`` 一起放在 ``upload_config`` 子对象中。
-    - ``parts[].index`` 文档示例从 0 开始，实际接口也可能从 1 开始；
-      解析后一律归一化为 1-based，供后续 ``upload_part_finish`` 使用。
-    """
-
+    # 兼容线上返回的多种字段结构，包括字符串数字与嵌套在 `upload_config` 中的配置项。
     if not isinstance(response, Mapping):
-        raise ValueError("upload_prepare returned a non-object response")
+        raise ValueError("upload_prepare 返回的响应不是 JSON 对象")
     upload_id = response.get("upload_id")
     raw_config = response.get("upload_config")
     config: Mapping[str, Any] = raw_config if isinstance(raw_config, Mapping) else {}
     block_size = _coerce_int(_first_present(response.get("block_size"), config.get("block_size")))
     raw_parts = response.get("parts")
     if not isinstance(upload_id, str) or not upload_id:
-        raise ValueError("upload_prepare response is missing upload_id")
+        raise ValueError("upload_prepare 响应缺少有效 upload_id")
     if block_size is None or block_size <= 0:
-        raise ValueError("upload_prepare response contains an invalid block_size")
+        raise ValueError("upload_prepare 响应包含无效 block_size")
     if not isinstance(raw_parts, list) or not raw_parts:
-        raise ValueError("upload_prepare response is missing parts")
+        raise ValueError("upload_prepare 响应缺少有效 parts 列表")
 
     raw_indexes = []
     raw_urls = []
     for raw_part in raw_parts:
         if not isinstance(raw_part, Mapping):
-            raise ValueError("upload_prepare response contains an invalid part")
+            raise ValueError("upload_prepare 响应包含格式无效的分片项")
         index = _coerce_int(raw_part.get("index"))
         url = raw_part.get("presigned_url")
         if index is None or index < 0:
-            raise ValueError("upload_prepare response contains an invalid part index")
+            raise ValueError("upload_prepare 响应包含无效分片索引")
         if not isinstance(url, str) or not url.startswith("https://"):
-            raise ValueError("upload_prepare response contains an invalid presigned_url")
+            raise ValueError("upload_prepare 响应包含无效 presigned_url")
         raw_indexes.append(index)
         raw_urls.append(url)
 
-    # 文档示例是 0-based，实际接口既有 0-based 也有 1-based；归一化为 1-based。
+    # 线上接口返回的分片索引可能从 0 或 1 开始，统一规范化为从 1 开始。
     first_index = min(raw_indexes)
     if first_index == 0:
         index_offset = 1
     elif first_index == 1:
         index_offset = 0
     else:
-        raise ValueError("upload_prepare response contains an invalid part index")
+        raise ValueError("upload_prepare 响应包含无效分片索引")
 
     parts = []
     seen_indexes = set()
     for index, url in zip(raw_indexes, raw_urls):
         index += index_offset
         if index in seen_indexes:
-            raise ValueError("upload_prepare response contains an invalid part index")
+            raise ValueError("upload_prepare 响应包含重复分片索引")
         if (index - 1) * block_size >= file_size:
-            raise ValueError("upload_prepare response contains a part outside the source file")
+            raise ValueError("upload_prepare 响应包含超出源文件范围的分片")
         seen_indexes.add(index)
         parts.append(_UploadPart(index=index, presigned_url=url))
 
     expected_indexes = set(range(1, (file_size + block_size - 1) // block_size + 1))
     if seen_indexes != expected_indexes:
-        raise ValueError("upload_prepare response parts do not cover the complete source file")
+        raise ValueError("upload_prepare 响应的分片未完整覆盖源文件")
     parts.sort(key=lambda part: part.index)
 
     concurrency = _coerce_int(_first_present(config.get("concurrency"), response.get("concurrency")))
@@ -338,8 +349,6 @@ def _first_present(*values: Any) -> Any:
 
 
 def _coerce_int(value: Any) -> Optional[int]:
-    """把平台可能返回的 ``int`` / ``"10485760"`` / ``10485760.0`` 归一化为整数。"""
-
     if isinstance(value, bool) or value is None:
         return None
     if isinstance(value, int):
@@ -354,8 +363,6 @@ def _coerce_int(value: Any) -> Optional[int]:
 
 
 def _coerce_number(value: Any) -> Optional[float]:
-    """把平台可能返回的数字或数字字符串归一化为 ``float``。"""
-
     if isinstance(value, bool) or value is None:
         return None
     if isinstance(value, (int, float)):
@@ -398,27 +405,3 @@ def _read_file_part(path: Path, offset: int, length: int) -> bytes:
     with path.open("rb") as source:
         source.seek(offset)
         return source.read(length)
-
-
-def _sanitize_file_name(file_name: str) -> str:
-    if not isinstance(file_name, str):
-        raise TypeError("file_name must be a string")
-    invalid = r'\/:*?"<>|'
-    cleaned = "".join("_" if char in invalid or ord(char) < 32 or ord(char) == 127 else char for char in file_name)
-    return " ".join(cleaned.split()).strip() or "file"
-
-
-def _error_code(exc: BaseException) -> Optional[int]:
-    code = getattr(exc, "code", None)
-    if isinstance(code, int):
-        return code
-    if isinstance(code, str) and code.lstrip("-").isdigit():
-        return int(code)
-    response = getattr(exc, "response", None)
-    if isinstance(response, Mapping):
-        raw_code = response.get("err_code", response.get("code"))
-        if isinstance(raw_code, int):
-            return raw_code
-        if isinstance(raw_code, str) and raw_code.lstrip("-").isdigit():
-            return int(raw_code)
-    return None

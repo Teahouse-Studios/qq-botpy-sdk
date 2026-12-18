@@ -15,13 +15,12 @@ _log = logging.get_logger()
 
 class MyClient(botpy.Client):
     async def on_at_message_create(self, message: Message):
-        _log.info(f"{self.robot.name}receive message {message.content}")
+        _log.info(f"机器人“{self.robot.name}”收到消息：{message.content}")
 
-        # 先发送消息告知用户
-        await self.api.post_message(message.channel_id, content="command received: %s" % message.content)
+        # 先回复消息以确认收到命令。
+        await self.api.post_message(message.channel_id, content="已收到命令：%s" % message.content)
 
-        # 输入/xxx后的处理
-        # 对用户引用回复的消息设置/删除公告
+        # 根据命令内容对引用的消息设置或删除公告。
         message_id = message.message_reference.message_id
         if "/建公告" in message.content:
             await self.api.create_announce(message.guild_id, message.channel_id, message_id)
@@ -35,11 +34,11 @@ class MyClient(botpy.Client):
 
 
 if __name__ == "__main__":
-    # 通过预设置的类型，设置需要监听的事件通道
+    # 通过预设类型设置需要监听的事件通道。
     # intents = botpy.Intents.none()
     # intents.public_guild_messages=True
 
-    # 通过kwargs，设置需要监听的事件通道
+    # 通过 kwargs 设置需要监听的事件通道。
     intents = botpy.Intents(public_guild_messages=True)
     client = MyClient(intents=intents)
     client.run(appid=test_config["appid"], secret=test_config["secret"])

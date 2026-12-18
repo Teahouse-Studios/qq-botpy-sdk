@@ -1,8 +1,9 @@
 import hashlib
+import heapq
 import time
 from collections import OrderedDict
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, Mapping, Optional, Union
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, Union
 
 from .message import MediaFileType
 from .models import ChatScope
@@ -16,7 +17,7 @@ def compute_file_hash(data: bytes) -> str:
     """计算上传缓存使用的 MD5 内容摘要。"""
 
     if not isinstance(data, bytes):
-        raise TypeError("data must be bytes")
+        raise TypeError("data 必须为 bytes")
     return hashlib.md5(data).hexdigest()
 
 
@@ -31,6 +32,7 @@ class _UploadCacheEntry:
     file_info: str
     file_uuid: str
     expires_at: float
+    generation: int
     raw_url: Optional[str] = None
 
 
@@ -42,18 +44,21 @@ class UploadCache:
         *,
         max_size: int = DEFAULT_UPLOAD_CACHE_SIZE,
         safety_margin: int = DEFAULT_UPLOAD_CACHE_SAFETY_MARGIN,
-        clock: Callable[[], float] = time.time,
+        clock: Callable[[], float] = time.monotonic,
         logger: Any = None,
     ) -> None:
         if not isinstance(max_size, int) or isinstance(max_size, bool) or max_size <= 0:
-            raise ValueError("max_size must be a positive integer")
+            raise ValueError("max_size 必须为正整数")
         if not isinstance(safety_margin, int) or isinstance(safety_margin, bool) or safety_margin < 0:
-            raise ValueError("safety_margin must be a non-negative integer")
+            raise ValueError("safety_margin 必须为非负整数")
         self.max_size = max_size
         self.safety_margin = safety_margin
         self._clock = clock
         self._logger = logger
         self._entries: "OrderedDict[str, _UploadCacheEntry]" = OrderedDict()
+        # 按过期时刻组织最小堆，写入与统计时仅弹出已过期条目，避免全表扫描。
+        self._expiry_heap: List[Tuple[float, int, str]] = []
+        self._generation = 0
 
     @staticmethod
     def compute_hash(data: bytes) -> str:
@@ -66,7 +71,7 @@ class UploadCache:
         target_id: str,
         file_type: Union[int, MediaFileType],
     ) -> Optional[str]:
-        """返回缓存的 ``file_info``；未命中或已过期时返回 ``None``。"""
+        """返回缓存的 ``file_info``，未命中或已过期时返回 ``None``。"""
 
         cached = self.get_response(content_hash, scope, target_id, file_type)
         return None if cached is None else cached["file_info"]
@@ -78,9 +83,9 @@ class UploadCache:
         target_id: str,
         file_type: Union[int, MediaFileType],
     ) -> Optional[Dict[str, Any]]:
-        """返回缓存的完整响应字段（含 ``raw_url``）；未命中或已过期时返回 ``None``。
+        """返回缓存的完整响应字段（包含 ``raw_url``），未命中或已过期时返回 ``None``。
 
-        ``ttl`` 是相对当前时刻的剩余有效期，因此命中缓存的响应不会报告已经过期的时长。
+        返回的 ``ttl`` 为相对当前时刻的剩余有效秒数。
         """
 
         key = self._key(content_hash, scope, target_id, file_type)
@@ -93,7 +98,7 @@ class UploadCache:
             return None
         self._entries.move_to_end(key)
         if self._logger is not None:
-            self._logger.debug("[botpy] upload cache hit uuid=%s", entry.file_uuid)
+            self._logger.debug("[botpy] 命中上传缓存，file_uuid=%s", entry.file_uuid)
         response = {
             "file_uuid": entry.file_uuid,
             "file_info": entry.file_info,
@@ -124,24 +129,32 @@ class UploadCache:
         if ttl_seconds <= 0:
             return
 
-        self._evict_expired()
-        while len(self._entries) >= self.max_size:
-            self._entries.popitem(last=False)
+        now = self._clock()
+        self._evict_expired(now)
 
-        # Never keep a cached value beyond the server-reported TTL, even when
-        # the TTL itself is shorter than the normal safety margin.
+        key = self._key(content_hash, scope, target_id, file_type)
+        if key not in self._entries:
+            while len(self._entries) >= self.max_size:
+                self._entries.popitem(last=False)
+
+        # 缓存过期时间不得超过服务端返回的 TTL，即使该 TTL 短于常规安全余量。
         effective_ttl = max(
             ttl_seconds - self.safety_margin,
             min(10.0, ttl_seconds * 0.9),
         )
-        key = self._key(content_hash, scope, target_id, file_type)
+        self._generation += 1
+        expires_at = now + effective_ttl
         self._entries[key] = _UploadCacheEntry(
             file_info=file_info,
             file_uuid=file_uuid if isinstance(file_uuid, str) else "",
-            expires_at=self._clock() + effective_ttl,
+            expires_at=expires_at,
+            generation=self._generation,
             raw_url=raw_url if isinstance(raw_url, str) and raw_url else None,
         )
         self._entries.move_to_end(key)
+        heapq.heappush(self._expiry_heap, (expires_at, self._generation, key))
+        if len(self._expiry_heap) > self.max_size * 4:
+            self._compact_heap()
 
     def store_response(
         self,
@@ -168,12 +181,21 @@ class UploadCache:
 
     def clear(self) -> None:
         self._entries.clear()
+        self._expiry_heap.clear()
 
-    def _evict_expired(self) -> None:
-        now = self._clock()
-        expired = [key for key, entry in self._entries.items() if now >= entry.expires_at]
-        for key in expired:
-            self._entries.pop(key, None)
+    def _evict_expired(self, now: Optional[float] = None) -> None:
+        current = self._clock() if now is None else now
+        while self._expiry_heap and self._expiry_heap[0][0] <= current:
+            _expires_at, generation, key = heapq.heappop(self._expiry_heap)
+            entry = self._entries.get(key)
+            if entry is not None and entry.generation == generation:
+                self._entries.pop(key, None)
+
+    def _compact_heap(self) -> None:
+        self._expiry_heap = [
+            (entry.expires_at, entry.generation, key) for key, entry in self._entries.items()
+        ]
+        heapq.heapify(self._expiry_heap)
 
     @staticmethod
     def _key(
@@ -183,10 +205,10 @@ class UploadCache:
         file_type: Union[int, MediaFileType],
     ) -> str:
         if not isinstance(content_hash, str) or not content_hash:
-            raise ValueError("content_hash is required")
+            raise ValueError("必须提供非空 content_hash")
         if scope not in ("c2c", "group", "channel", "dm"):
-            raise ValueError("scope is invalid")
+            raise ValueError("scope 取值无效")
         if not isinstance(target_id, str) or not target_id:
-            raise ValueError("target_id is required")
+            raise ValueError("必须提供非空 target_id")
         normalized_type = MediaFileType(file_type)
         return f"{content_hash}:{scope}:{target_id}:{int(normalized_type)}"

@@ -5,6 +5,9 @@ from typing import Optional
 
 from .media_utils import parse_data_url
 
+# 匹配带或不带替代文本的 QQ Markdown 图片尺寸标注（例如 ![#64px #32px] 或 ![图 #64px #32px]）。
+_QQBOT_IMAGE_SIZE_RE = re.compile(r"!\[[^\]]*?#(\d+)px\s+#(\d+)px\]")
+
 
 @dataclass(frozen=True)
 class ImageSize:
@@ -58,15 +61,49 @@ def get_image_size_from_data_url(value: str) -> Optional[ImageSize]:
     return parse_image_size(parsed.data)
 
 
-def format_qqbot_markdown_image(url: str, size: Optional[ImageSize] = None) -> str:
-    dimensions = size or DEFAULT_IMAGE_SIZE
-    return f"![#{dimensions.width}px #{dimensions.height}px]({url})"
+def format_qqbot_markdown_image(
+    url: str,
+    size: Optional[ImageSize] = None,
+    *,
+    alt: str = "",
+    use_default_size: bool = True,
+) -> str:
+    """生成带可选替代文本与尺寸标注的 QQ Markdown 图片语法。
+
+    :param url: 图片地址或 ``qqbot-media://`` 引用链接。
+    :param size: 图片宽高，为 ``None`` 且启用默认尺寸时使用 ``DEFAULT_IMAGE_SIZE``。
+    :param alt: 可选图片替代文本。
+    :param use_default_size: 缺少 ``size`` 时是否附带默认尺寸标注。
+    :return: 格式化后的 Markdown 图片字符串。
+    :raises ValueError: 当 ``url`` 为空或不是字符串时抛出。
+    """
+
+    if not isinstance(url, str) or not url:
+        raise ValueError("url 必须为非空字符串")
+    dimensions = size if size is not None else (DEFAULT_IMAGE_SIZE if use_default_size else None)
+    if dimensions is None:
+        return f"![{alt}]({url})"
+    size_tag = f"#{dimensions.width}px #{dimensions.height}px"
+    label = f"{alt} {size_tag}" if alt else size_tag
+    return f"![{label}]({url})"
 
 
 def has_qqbot_image_size(markdown: str) -> bool:
-    return re.search(r"!\[#\d+px\s+#\d+px\]", markdown) is not None
+    """判断 Markdown 文本中是否包含 QQ 图片尺寸标注。
+
+    :param markdown: Markdown 文本。
+    :return: 包含尺寸标注时返回 ``True``。
+    """
+
+    return _QQBOT_IMAGE_SIZE_RE.search(markdown) is not None
 
 
 def extract_qqbot_image_size(markdown: str) -> Optional[ImageSize]:
-    match = re.search(r"!\[#(\d+)px\s+#(\d+)px\]", markdown)
+    """从 Markdown 文本中提取首个 QQ 图片尺寸标注。
+
+    :param markdown: Markdown 文本。
+    :return: 提取所得的 :class:`ImageSize`，未匹配时返回 ``None``。
+    """
+
+    match = _QQBOT_IMAGE_SIZE_RE.search(markdown)
     return ImageSize(int(match.group(1)), int(match.group(2))) if match else None

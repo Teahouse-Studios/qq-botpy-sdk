@@ -2,7 +2,7 @@ from enum import Enum
 from typing import TypedDict
 
 
-class InteractionData:
+class InteractionData(TypedDict):
     type: int
     resolved: object
 

@@ -506,6 +506,35 @@ class ConnectionSessionTests(unittest.IsolatedAsyncioTestCase):
 
         pool.mark_disconnected(first)
         self.assertFalse(pool.is_ready)
+        self.assertTrue(pool.has_ready_shard)
+        self.assertFalse(pool.is_shard_ready(0))
+        self.assertTrue(pool.is_shard_ready(1))
+
+    async def test_shard_level_wait_only_blocks_disconnected_shard(self):
+        pool = ConnectionSession(
+            max_async=2,
+            connect=AsyncMock(),
+            dispatch=lambda *args: None,
+            loop=asyncio.get_running_loop(),
+        )
+        first = {"shards": {"shard_id": 0, "shard_count": 2}}
+        second = {"shards": {"shard_id": 1, "shard_count": 2}}
+        pool.add(first)
+        pool.add(second)
+        pool.mark_ready(first)
+        pool.record_target_shard("group", "g0", 0)
+        pool.record_target_shard("group", "g1", 1)
+
+        await pool.wait_until_target_ready("group", "g0", timeout=0.1, policy="shard")
+        await pool.wait_until_target_ready("group", "unknown", timeout=0.1, policy="shard")
+
+        shard1_waiter = asyncio.create_task(pool.wait_until_target_ready("group", "g1", timeout=1, policy="shard"))
+        await asyncio.sleep(0)
+        self.assertFalse(shard1_waiter.done())
+
+        pool.mark_ready(second)
+        await shard1_waiter
+        self.assertTrue(pool.is_shard_ready(1))
 
     async def test_waiter_rechecks_readiness_after_set_clear_race(self):
         pool = ConnectionSession(

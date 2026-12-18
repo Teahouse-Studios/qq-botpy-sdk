@@ -1,12 +1,85 @@
-from typing import Any, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Dict, Mapping, Optional, cast
 
-from .api import BotAPI
+from .protocol.events import extract_ark_type
+from .protocol.models import ChatScope, InboundAttachment, InboundMessage, ReplyTarget
 from .types import gateway
+
+if TYPE_CHECKING:
+    from .api import BotAPI
+
+
+_UNIFIED_SEND_KWARGS = frozenset(
+    {
+        "content",
+        "msg_type",
+        "markdown",
+        "ark",
+        "embed",
+        "media",
+        "keyboard",
+        "message_reference",
+        "card",
+        "input_notify",
+        "is_wakeup",
+        "suggest_prompt",
+    }
+)
+
+
+async def _delegate_reply(
+    sender: Any,
+    scope: ChatScope,
+    target_id: Optional[str],
+    default_msg_id: Optional[str],
+    kwargs: Mapping[str, Any],
+) -> Any:
+    params = dict(kwargs)
+    msg_id = params.pop("msg_id", default_msg_id)
+    event_id = params.pop("event_id", None)
+    raw_extra = params.pop("extra", None)
+    send_kwargs: Dict[str, Any] = {}
+    extra: Dict[str, Any] = {}
+    if raw_extra is not None:
+        if not isinstance(raw_extra, Mapping):
+            target = ReplyTarget(scope=scope, target_id=target_id or "", message_id=msg_id, event_id=event_id)
+            return await sender.send(target, extra=raw_extra)
+        extra.update(raw_extra)
+    for key, value in params.items():
+        if key in _UNIFIED_SEND_KWARGS:
+            send_kwargs[key] = value
+        else:
+            extra[key] = value
+    if extra:
+        send_kwargs["extra"] = extra
+    target = ReplyTarget(
+        scope=cast(ChatScope, scope),
+        target_id=target_id or "",
+        message_id=msg_id,
+        event_id=event_id,
+    )
+    return await sender.send(target, **send_kwargs)
+
+
+def _attachment_from_inbound(attachment_cls: type, item: InboundAttachment) -> Any:
+    raw = item.raw
+    return attachment_cls(
+        {
+            "content_type": item.content_type,
+            "filename": item.filename,
+            "height": item.height,
+            "width": item.width,
+            "id": raw.get("id", None) if isinstance(raw, Mapping) else None,
+            "size": item.size,
+            "url": item.url,
+        }
+    )
 
 
 class Message:
     __slots__ = (
         "_api",
+        "_sender",
+        "_inbound",
         "author",
         "content",
         "channel_id",
@@ -22,23 +95,48 @@ class Message:
         "event_id",
     )
 
-    def __init__(self, api: BotAPI, event_id, data: gateway.MessagePayload):
-        # TODO 创建一些实体类的数据缓存 @veehou
+    def __init__(
+        self,
+        api: "BotAPI",
+        event_id: Any,
+        data: gateway.MessagePayload,
+        *,
+        sender: Any = None,
+        inbound: Optional[InboundMessage] = None,
+    ):
         self._api = api
+        self._sender = sender
+        self._inbound = inbound
+        data = data if isinstance(data, Mapping) else {}
 
-        self.author = self._User(data.get("author", {}))
+        self.author = self._User(data.get("author") or {})
         self.channel_id = data.get("channel_id", None)
         self.id = data.get("id", None)
         self.content = data.get("content", None)
         self.guild_id = data.get("guild_id", None)
-        self.member = self._Member(data.get("member", {}))
-        self.message_reference = self._MessageRef(data.get("message_reference", {}))
-        self.mentions = [self._User(items) for items in data.get("mentions", {})]
-        self.attachments = [self._Attachments(items) for items in data.get("attachments", {})]
-        self.seq = data.get("seq", None)  # 全局消息序号
-        self.seq_in_channel = data.get("seq_in_channel", None)  # 子频道消息序号
+        self.member = self._Member(data.get("member") or {})
+        self.message_reference = self._MessageRef(data.get("message_reference") or {})
+        self.mentions = [self._User(items) for items in data.get("mentions") or ()]
+        if inbound is not None and inbound.attachments:
+            self.attachments = [_attachment_from_inbound(self._Attachments, item) for item in inbound.attachments]
+        else:
+            self.attachments = [self._Attachments(items) for items in data.get("attachments") or ()]
+        self.seq = data.get("seq", None)  # 全局消息序号。
+        self.seq_in_channel = data.get("seq_in_channel", None)  # 子频道消息序号。
         self.timestamp = data.get("timestamp", None)
         self.event_id = event_id
+
+    @classmethod
+    def from_inbound(cls, api: "BotAPI", message: InboundMessage, *, sender: Any = None) -> "Message":
+        """由统一入站消息对象构造频道消息兼容视图。
+
+        :param api: 机器人 API 客户端实例。
+        :param message: 已解析的统一入站消息。
+        :param sender: 可选统一消息发送对象，绑定后 ``reply`` 会复用客户端发送策略。
+        :return: 频道消息视图实例。
+        """
+
+        return cls(api, message.event_id, message.raw, sender=sender, inbound=message)
 
     def __repr__(self):
         return str({items: str(getattr(self, items)) for items in self.__slots__ if not items.startswith("_")})
@@ -83,12 +181,16 @@ class Message:
             return str(self.__dict__)
 
     async def reply(self, **kwargs):
+        if self._sender is not None:
+            return await _delegate_reply(self._sender, "channel", self.channel_id, self.id, kwargs)
         return await self._api.post_message(channel_id=self.channel_id, msg_id=self.id, **kwargs)
 
 
 class DirectMessage:
     __slots__ = (
         "_api",
+        "_sender",
+        "_inbound",
         "author",
         "content",
         "direct_message",
@@ -105,23 +207,49 @@ class DirectMessage:
         "event_id",
     )
 
-    def __init__(self, api: BotAPI, event_id, data: gateway.DirectMessagePayload):
+    def __init__(
+        self,
+        api: "BotAPI",
+        event_id: Any,
+        data: gateway.DirectMessagePayload,
+        *,
+        sender: Any = None,
+        inbound: Optional[InboundMessage] = None,
+    ):
         self._api = api
+        self._sender = sender
+        self._inbound = inbound
+        data = data if isinstance(data, Mapping) else {}
 
-        self.author = self._User(data.get("author", {}))
+        self.author = self._User(data.get("author") or {})
         self.channel_id = data.get("channel_id", None)
         self.id = data.get("id", None)
         self.content = data.get("content", None)
         self.direct_message = data.get("direct_message", None)
         self.guild_id = data.get("guild_id", None)
-        self.member = self._Member(data.get("member", {}))
-        self.message_reference = self._MessageRef(data.get("message_reference", {}))
-        self.attachments = [self._Attachments(items) for items in data.get("attachments", {})]
-        self.seq = data.get("seq", None)  # 全局消息序号
-        self.seq_in_channel = data.get("seq_in_channel", None)  # 子频道消息序号
+        self.member = self._Member(data.get("member") or {})
+        self.message_reference = self._MessageRef(data.get("message_reference") or {})
+        if inbound is not None and inbound.attachments:
+            self.attachments = [_attachment_from_inbound(self._Attachments, item) for item in inbound.attachments]
+        else:
+            self.attachments = [self._Attachments(items) for items in data.get("attachments") or ()]
+        self.seq = data.get("seq", None)  # 全局消息序号。
+        self.seq_in_channel = data.get("seq_in_channel", None)  # 子频道消息序号。
         self.src_guild_id = data.get("src_guild_id", None)
         self.timestamp = data.get("timestamp", None)
         self.event_id = event_id
+
+    @classmethod
+    def from_inbound(cls, api: "BotAPI", message: InboundMessage, *, sender: Any = None) -> "DirectMessage":
+        """由统一入站消息对象构造频道私聊消息兼容视图。
+
+        :param api: 机器人 API 客户端实例。
+        :param message: 已解析的统一入站消息。
+        :param sender: 可选统一消息发送对象，绑定后 ``reply`` 会复用客户端发送策略。
+        :return: 频道私聊消息视图实例。
+        """
+
+        return cls(api, message.event_id, message.raw, sender=sender, inbound=message)
 
     def __repr__(self):
         return str({items: str(getattr(self, items)) for items in self.__slots__ if not items.startswith("_")})
@@ -163,6 +291,8 @@ class DirectMessage:
             return str(self.__dict__)
 
     async def reply(self, **kwargs):
+        if self._sender is not None:
+            return await _delegate_reply(self._sender, "dm", self.guild_id, self.id, kwargs)
         return await self._api.post_dms(guild_id=self.guild_id, msg_id=self.id, **kwargs)
 
 
@@ -176,7 +306,7 @@ class MessageAudit:
         "event_id",
     )
 
-    def __init__(self, api: BotAPI, event_id, data: gateway.MessageAuditPayload):
+    def __init__(self, api: "BotAPI", event_id: Any, data: gateway.MessageAuditPayload):
         self._api = api
 
         self.audit_id = data.get("audit_id", None)
@@ -192,6 +322,8 @@ class MessageAudit:
 class BaseMessage:
     __slots__ = (
         "_api",
+        "_sender",
+        "_inbound",
         "content",
         "id",
         "message_reference",
@@ -206,46 +338,53 @@ class BaseMessage:
         "msg_elements",
     )
 
-    def __init__(self, api: BotAPI, event_id, data: gateway.MessagePayload):
+    def __init__(
+        self,
+        api: "BotAPI",
+        event_id: Any,
+        data: gateway.MessagePayload,
+        *,
+        sender: Any = None,
+        inbound: Optional[InboundMessage] = None,
+    ):
         self._api = api
+        self._sender = sender
+        self._inbound = inbound
+        data = data if isinstance(data, Mapping) else {}
+
         self.id = data.get("id", None)
         self.content = data.get("content", None)
-        self.message_reference = self._MessageRef(data.get("message_reference", {}))
-        self.mentions = [self._User(items) for items in data.get("mentions", {})]
-        self.attachments = [self._Attachments(items) for items in data.get("attachments", {})]
-        self.msg_seq = data.get("msg_seq", None)  # 全局消息序号
+        self.message_reference = self._MessageRef(data.get("message_reference") or {})
+        self.mentions = [self._User(items) for items in data.get("mentions") or ()]
+        if inbound is not None and inbound.attachments:
+            self.attachments = [_attachment_from_inbound(self._Attachments, item) for item in inbound.attachments]
+        else:
+            self.attachments = [self._Attachments(items) for items in data.get("attachments") or ()]
+        self.msg_seq = data.get("msg_seq", None)  # 全局消息序号。
         self.timestamp = data.get("timestamp", None)
         self.event_id = event_id
         self.message_scene = data.get("message_scene", None)
-        # 群聊/单聊消息类型：0 纯文本、3 结构化卡片、101 并行消息、102 聊天记录、103 引用消息
+        # 群聊与单聊消息类型取值包括 0（纯文本）、3（结构化卡片）、101（并行消息）、102（聊天记录）和 103（引用消息）。
         self.message_type = data.get("message_type", None)
-        # 结构化卡片（message_type=3）的数据，ark_type 位于其中
+        # 结构化卡片（message_type 为 3）的数据，包含 ark_type 字段。
         self.ark_data = data.get("ark_data", None)
-        # 被引用消息、合并转发内的消息元素；其中的 ARK 卡片可能是本帧真正的卡片
+        # 被引用消息或合并转发中的消息元素，其中可能包含实际的 ARK 卡片。
         self.msg_elements = data.get("msg_elements") or []
 
     @property
     def ark_type(self) -> Optional[str]:
-        """当前消息所携带 ARK 卡片的类型（如 ``picture``、``tuwen``），没有则为 ``None``。
+        """返回当前消息携带的 ARK 卡片类型（例如 ``picture``、``tuwen``），未携带时返回 ``None``。
 
-        卡片可能位于顶层 ``ark_data``，也可能嵌套在引用消息的 ``msg_elements`` 中。
+        卡片数据可能位于顶层 ``ark_data``，也可能嵌套在引用消息的 ``msg_elements`` 中。
         """
 
-        def _find(items: Any) -> Optional[str]:
-            if not isinstance(items, Mapping):
-                return None
-            ark_data = items.get("ark_data")
-            if isinstance(ark_data, Mapping):
-                value = ark_data.get("ark_type")
-                if isinstance(value, str) and value:
-                    return value
-            for element in items.get("msg_elements") or []:
-                found = _find(element)
-                if found is not None:
-                    return found
-            return None
-
-        return _find({"ark_data": self.ark_data, "msg_elements": self.msg_elements})
+        if (
+            self._inbound is not None
+            and self.ark_data == self._inbound.ark_data
+            and self.msg_elements == self._inbound.msg_elements
+        ):
+            return self._inbound.ark_type
+        return extract_ark_type({"ark_data": self.ark_data, "msg_elements": self.msg_elements})
 
     def __repr__(self):
         return str({items: str(getattr(self, items)) for items in self.__slots__ if not items.startswith("_")})
@@ -278,11 +417,32 @@ class GroupMessage(BaseMessage):
         "union_group_openid",
     )
 
-    def __init__(self, api: BotAPI, event_id, data: gateway.MessagePayload):
-        super().__init__(api, event_id, data)
-        self.author = self._User(data.get("author", {}))
+    def __init__(
+        self,
+        api: "BotAPI",
+        event_id: Any,
+        data: gateway.MessagePayload,
+        *,
+        sender: Any = None,
+        inbound: Optional[InboundMessage] = None,
+    ):
+        super().__init__(api, event_id, data, sender=sender, inbound=inbound)
+        data = data if isinstance(data, Mapping) else {}
+        self.author = self._User(data.get("author") or {})
         self.group_openid = data.get("group_openid", None)
         self.union_group_openid = data.get("union_group_openid", None)
+
+    @classmethod
+    def from_inbound(cls, api: "BotAPI", message: InboundMessage, *, sender: Any = None) -> "GroupMessage":
+        """由统一入站消息对象构造群聊消息兼容视图。
+
+        :param api: 机器人 API 客户端实例。
+        :param message: 已解析的统一入站消息。
+        :param sender: 可选统一消息发送对象，绑定后 ``reply`` 会复用客户端发送策略。
+        :return: 群聊消息视图实例。
+        """
+
+        return cls(api, message.event_id, message.raw, sender=sender, inbound=message)
 
     def __repr__(self):
         slots = self.__slots__ + super().__slots__
@@ -303,16 +463,38 @@ class GroupMessage(BaseMessage):
             return str(self.__dict__)
 
     async def reply(self, **kwargs):
+        if self._sender is not None:
+            return await _delegate_reply(self._sender, "group", self.group_openid, self.id, kwargs)
         return await self._api.post_group_message(group_openid=self.group_openid, msg_id=self.id, **kwargs)
 
 
 class C2CMessage(BaseMessage):
     __slots__ = ("author",)
 
-    def __init__(self, api: BotAPI, event_id, data: gateway.MessagePayload):
-        super().__init__(api, event_id, data)
+    def __init__(
+        self,
+        api: "BotAPI",
+        event_id: Any,
+        data: gateway.MessagePayload,
+        *,
+        sender: Any = None,
+        inbound: Optional[InboundMessage] = None,
+    ):
+        super().__init__(api, event_id, data, sender=sender, inbound=inbound)
+        data = data if isinstance(data, Mapping) else {}
+        self.author = self._User(data.get("author") or {})
 
-        self.author = self._User(data.get("author", {}))
+    @classmethod
+    def from_inbound(cls, api: "BotAPI", message: InboundMessage, *, sender: Any = None) -> "C2CMessage":
+        """由统一入站消息对象构造单聊消息兼容视图。
+
+        :param api: 机器人 API 客户端实例。
+        :param message: 已解析的统一入站消息。
+        :param sender: 可选统一消息发送对象，绑定后 ``reply`` 会复用客户端发送策略。
+        :return: 单聊消息视图实例。
+        """
+
+        return cls(api, message.event_id, message.raw, sender=sender, inbound=message)
 
     def __repr__(self):
         slots = self.__slots__ + super().__slots__
@@ -331,4 +513,6 @@ class C2CMessage(BaseMessage):
             return str(self.__dict__)
 
     async def reply(self, **kwargs):
+        if self._sender is not None:
+            return await _delegate_reply(self._sender, "c2c", self.author.user_openid, self.id, kwargs)
         return await self._api.post_c2c_message(openid=self.author.user_openid, msg_id=self.id, **kwargs)

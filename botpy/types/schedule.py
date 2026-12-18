@@ -1,21 +1,22 @@
 # -*- coding: utf-8 -*-
-from typing import Literal
+from typing import Literal, TypedDict
 
-from botpy.types.user import Member
+from .user import Member
 
 RemindType = Literal[0, 1, 2, 3, 4, 5]
 
 
-class Schedule:
-    """
-    RemindType
-        提醒类型 id	描述
-        0	不提醒
-        1	开始时提醒
-        2	开始前 5 分钟提醒
-        3	开始前 15 分钟提醒
-        4	开始前 30 分钟提醒
-        5	开始前 60 分钟提醒
+class Schedule(TypedDict):
+    """频道日程信息。
+
+    ``remind_type`` 取值说明：
+
+    - ``0``：不提醒
+    - ``1``：开始时提醒
+    - ``2``：开始前 5 分钟提醒
+    - ``3``：开始前 15 分钟提醒
+    - ``4``：开始前 30 分钟提醒
+    - ``5``：开始前 60 分钟提醒
     """
 
     id: str

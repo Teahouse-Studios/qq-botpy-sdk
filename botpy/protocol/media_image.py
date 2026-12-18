@@ -1,29 +1,28 @@
 # -*- coding: utf-8 -*-
-"""素材管理（media image）上传流程。
+"""素材图片上传与本机镜像管理。
 
-平台要求先把 Markdown 消息要用的图片上传换取 ``qqbot-media://`` 引用：
+上传用于 Markdown 消息的素材图片需要完成 3 个步骤：
 
-1. ``POST /v2/media-images/prepare`` 申请上传，得到预签名 URL；
-2. 用 HTTP ``PUT`` 把图片二进制直传到预签名 URL；
-3. ``POST /v2/media-images/complete`` 完成上传，得到 ``image_id`` 与引用链接。
+1. 调用 ``POST /v2/media-images/prepare`` 申请上传并获取预签名 URL。
+2. 通过 HTTP ``PUT`` 将图片二进制数据上传至预签名 URL。
+3. 调用 ``POST /v2/media-images/complete`` 完成上传并获取 ``image_id`` 与引用链接。
 
-单机器人默认最多保留 100 张有效图片，超限时 prepare/complete 返回
-``40035007``。本模块除了串起三步，还维护一份本地列表镜像
-（:class:`MediaImageRegistry`）：启动时同步一次，之后上传插队首、删除弹队尾，
-不必每次释放配额都重新翻分页；每次上传成功后还会派发后台任务检查容量水位
-（:class:`MediaImageCapacityPolicy`），达到 80% 时删除末尾（最旧）的一张图片。
+单个机器人默认最多保存 100 张有效图片，超出上限时平台返回错误代码 ``40035007``。
+该模块维护本机列表镜像 :class:`MediaImageRegistry`，启动时同步一次，
+并在每次上传成功后派发后台任务按 :class:`MediaImageCapacityPolicy` 检查容量水位。
 """
 
 import asyncio
 import hashlib
 import math
 from collections import deque
+from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
-from collections.abc import Collection
 from typing import Any, Awaitable, Callable, Deque, List, Mapping, Optional, Protocol, Sequence, Set, Tuple, Union
 
-from .. import logging
+from .._internal.errors import extract_exception_error_code
+from .._internal.logging import get_logger
 from ..types.media_image import (
     MEDIA_IMAGE_EXTENSIONS,
     MEDIA_IMAGE_MAX_COUNT,
@@ -31,8 +30,8 @@ from ..types.media_image import (
     MEDIA_IMAGE_NOT_FOUND_CODE,
     MEDIA_IMAGE_QUOTA_EXCEEDED_CODE,
 )
-from .errors import MediaImageQuotaExceededError, extract_exception_error_code
-from .image import ImageSize, parse_image_size
+from .errors import MediaImageQuotaExceededError
+from .image import ImageSize, format_qqbot_markdown_image, parse_image_size
 
 
 class MediaImageUploadApi(Protocol):
@@ -51,11 +50,10 @@ class MediaImageUploadApi(Protocol):
 
 @dataclass(frozen=True)
 class MediaImageQuotaPolicy:
-    """素材图片数量超限时的自动释放策略。
+    """素材图片数量超过上限时的自动释放策略。
 
-    ``delete_per_round`` 为 ``None`` 时整页删除（平台列表按上传时间倒序，最后一页是
-    最旧的一批图片）；给正整数则每轮只删这么多张。``protect`` 里的 ``image_id``
-    永不会被删除，适合把正在使用的图片排除在外。
+    ``delete_per_round`` 为 ``None`` 时按整页删除最旧图片，传入正整数时每轮仅删除指定张数。
+    ``protect`` 中的 ``image_id`` 始终受到保护，不会被自动删除。
     """
 
     enabled: bool = True
@@ -65,31 +63,31 @@ class MediaImageQuotaPolicy:
 
     def __post_init__(self) -> None:
         if not isinstance(self.enabled, bool):
-            raise TypeError("quota policy enabled must be a bool")
+            raise TypeError("配额策略的 enabled 必须为布尔值")
         if isinstance(self.max_rounds, bool) or not isinstance(self.max_rounds, int) or self.max_rounds < 1:
-            raise ValueError("quota policy max_rounds must be a positive integer")
+            raise ValueError("配额策略的 max_rounds 必须为正整数")
         if self.delete_per_round is not None:
             if (
                 isinstance(self.delete_per_round, bool)
                 or not isinstance(self.delete_per_round, int)
                 or self.delete_per_round < 1
             ):
-                raise ValueError("quota policy delete_per_round must be a positive integer or None")
+                raise ValueError("配额策略的 delete_per_round 必须为正整数或 None")
         protect = self.protect
         if isinstance(protect, str) or not isinstance(protect, Sequence):
-            raise TypeError("quota policy protect must be a sequence of image ids")
+            raise TypeError("配额策略的 protect 必须为图片 ID 序列")
         if any(not isinstance(item, str) or not item for item in protect):
-            raise ValueError("quota policy protect must contain non-empty strings")
+            raise ValueError("配额策略的 protect 必须包含非空字符串")
         object.__setattr__(self, "protect", tuple(protect))
 
 
 @dataclass(frozen=True)
 class MediaImageCapacityPolicy:
-    """上传后的容量水位检查策略。
+    """上传完成后的容量水位检查策略。
 
-    每次上传成功都会派发一个后台任务检查本地镜像里的有效图片数量；达到
-    ``high_watermark``（默认 80%）时删除列表末尾（最旧）的一张图片。``protect``
-    中的 ``image_id`` 永远不会被删除，刚上传的图片也会自动排除在外。
+    每次上传成功后会派发后台任务检查本机镜像中的有效图片数量，
+    达到 ``high_watermark``（默认 80%）时删除队尾最旧的图片。
+    ``protect`` 中的 ``image_id`` 与刚上传的图片会自动排除在删除范围之外。
     """
 
     enabled: bool = True
@@ -99,18 +97,18 @@ class MediaImageCapacityPolicy:
 
     def __post_init__(self) -> None:
         if not isinstance(self.enabled, bool):
-            raise TypeError("capacity policy enabled must be a bool")
+            raise TypeError("容量策略的 enabled 必须为布尔值")
         if isinstance(self.high_watermark, bool) or not isinstance(self.high_watermark, (int, float)):
-            raise TypeError("capacity policy high_watermark must be a number")
+            raise TypeError("容量策略的 high_watermark 必须为数值")
         if not 0 < float(self.high_watermark) <= 1:
-            raise ValueError("capacity policy high_watermark must be in (0, 1]")
+            raise ValueError("容量策略的 high_watermark 取值范围为 (0, 1]")
         if isinstance(self.max_count, bool) or not isinstance(self.max_count, int) or self.max_count < 1:
-            raise ValueError("capacity policy max_count must be a positive integer")
+            raise ValueError("容量策略的 max_count 必须为正整数")
         protect = self.protect
         if isinstance(protect, str) or not isinstance(protect, Sequence):
-            raise TypeError("capacity policy protect must be a sequence of image ids")
+            raise TypeError("容量策略的 protect 必须为图片 ID 序列")
         if any(not isinstance(item, str) or not item for item in protect):
-            raise ValueError("capacity policy protect must contain non-empty strings")
+            raise ValueError("容量策略的 protect 必须包含非空字符串")
         object.__setattr__(self, "protect", tuple(protect))
 
     @property
@@ -146,11 +144,11 @@ class MediaImageUploadResult:
     size: int
     markdown: str
     released_images: Tuple[str, ...] = ()
-    """上传前为了腾出配额而自动删除的 ``image_id``。"""
+    """上传前为释放配额而自动删除的 ``image_id`` 列表。"""
 
 
 def guess_media_image_content_type(file_name: str) -> Optional[str]:
-    """按扩展名返回平台的 MIME 类型；不支持的扩展名返回 ``None``。"""
+    """按文件扩展名返回平台支持的 MIME 类型，不支持时返回 ``None``。"""
 
     if not isinstance(file_name, str) or not file_name:
         return None
@@ -158,34 +156,35 @@ def guess_media_image_content_type(file_name: str) -> Optional[str]:
 
 
 def format_media_image_markdown(url: str, *, alt: str = "", size: Optional[ImageSize] = None) -> str:
-    """生成 Markdown 图片语法；已知宽高时附带 ``#宽px #高px``。"""
+    """生成 Markdown 图片语法，已知宽高时附带 ``#宽px #高px`` 标记。"""
 
-    if not isinstance(url, str) or not url:
-        raise ValueError("url must be a non-empty string")
-    if size is None:
-        return f"![{alt}]({url})"
-    return f"![{alt} #{size.width}px #{size.height}px]({url})"
+    return format_qqbot_markdown_image(url, size=size, alt=alt, use_default_size=False)
 
 
 def _hash_media_image(data: bytes) -> Tuple[str, str]:
     return hashlib.md5(data).hexdigest(), hashlib.sha1(data).hexdigest()
 
 
+def _read_local_image(path: Path) -> bytes:
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("local_path 必须指向常规文件且不得为符号链接")
+    return path.read_bytes()
+
+
 class MediaImageRegistry:
-    """本地维护的素材图片列表镜像。
+    """本机维护的素材图片列表镜像。
 
-    平台 ``GET /v2/media-images`` 按上传时间倒序返回：首页最新、末页最旧。镜像
-    保持同样的顺序（``entries[0]`` 最新、``entries[-1]`` 最旧），上传成功后插到
-    队首，释放配额时从队尾弹出，删除图片不再需要每次重新翻完全部分页。
+    平台接口 ``GET /v2/media-images`` 按上传时间降序返回结果，首页最新、末页最旧。
+    镜像保持相同顺序（``entries[0]`` 最新、``entries[-1]`` 最旧），上传成功后插入队首，
+    释放配额时从队尾弹出。
 
-    并发的后台检查任务执行顺序不受控，因此所有删除都在同一把
-    :attr:`_delete_lock` 内完成「弹出一张 → 调用删除接口」，保证末尾弹出严格按
-    顺序进行，不会有两个任务取到同一张图片。
+    所有写入与删除操作共用 :attr:`_delete_lock` 互斥锁，确保并发后台任务按顺序更新镜像，
+    避免多个任务同时修改同一张图片记录。
     """
 
     def __init__(self, api: MediaImageUploadApi, *, logger: Any = None) -> None:
         self.api = api
-        self.logger = logger or logging.get_logger()
+        self.logger = logger or get_logger("botpy.protocol.media_image")
         self._entries: List[str] = []
         self._total: Optional[int] = None
         self._last_page_size = 1
@@ -194,40 +193,39 @@ class MediaImageRegistry:
         self._delete_lock = asyncio.Lock()
         self._tasks: Set[asyncio.Task] = set()
         self._recent: Deque[str] = deque(maxlen=1024)
-        # 已确认删除的 image_id。远端列表是最终一致的，同步时若仍看到这些 id，
-        # 说明快照落后于本次删除，必须在合并阶段过滤掉，否则会把已删图片「复活」。
+        # 已确认删除的 image_id。由于远端列表为最终一致，合并快照时过滤这些 ID，避免已删除图片重新出现。
         self._deleted_ids: Deque[str] = deque(maxlen=4096)
         self._closed = False
 
     @property
     def loaded(self) -> bool:
-        """是否已经和远端同步过。"""
+        """是否已与远端完成过同步。"""
 
         return self._loaded
 
     @property
     def total(self) -> Optional[int]:
-        """本地镜像记录的有效图片总数；未同步时为 ``None``。"""
+        """本机镜像记录的有效图片总数，未同步时为 ``None``。"""
 
         return self._total
 
     @property
     def page_size(self) -> int:
-        """最近一次同步时最后一页的条数，用于「整页释放」。"""
+        """最近一次同步时最后一页的条目数量，用于整页释放。"""
 
         return self._last_page_size
 
     @property
     def entries(self) -> Tuple[str, ...]:
-        """当前镜像的 ``image_id``，按上传时间倒序（最新在前）。"""
+        """当前镜像中的 ``image_id``，按上传时间降序排列。"""
 
         return tuple(self._entries)
 
     async def sync(self) -> Optional[int]:
-        """全量同步远端列表，返回同步后的有效图片总数。
+        """全量同步远端素材图片列表，返回同步后的有效图片总数。
 
-        翻页请求不持锁（避免长时间阻塞删除），但把快照写回镜像时与删除共用同一把
-        锁，并按 ``_deleted_ids`` 过滤掉快照里尚未消失的已删图片。
+        分页查询期间不持有删除锁，写入快照时与删除操作共用同一互斥锁，
+        并依据 ``_deleted_ids`` 过滤快照中尚未生效的已删除图片。
         """
 
         async with self._sync_lock:
@@ -237,8 +235,6 @@ class MediaImageRegistry:
                 return self._total
 
     async def _fetch_remote(self) -> Tuple[List[str], Optional[int], int]:
-        """翻完全部分页，返回 ``(image_id 列表, total, 最后一页条数)``。"""
-
         cursor: Optional[str] = None
         seen: Set[str] = set()
         ids: List[str] = []
@@ -262,15 +258,13 @@ class MediaImageRegistry:
         return list(dict.fromkeys(ids)), total, max(last_page_size, 1)
 
     def _apply_snapshot(self, remote_ids: List[str], remote_total: Optional[int], last_page_size: int) -> None:
-        """把一次远端快照合并进本地镜像（调用方须持有 ``_delete_lock``）。"""
-
+        # 调用方必须先持有 `_delete_lock`，再将远端快照合并至本机镜像。
         deleted = set(self._deleted_ids)
         stale = [image_id for image_id in remote_ids if image_id in deleted]
         if stale:
             remote_ids = [image_id for image_id in remote_ids if image_id not in deleted]
-        # ``_recent`` 按上传时间先后排列：逐张插到队首，最后插入的（最新的）在最前。
-        # 只补偿「远端快照里还没有」的上传；已经在列表里出现过的记录随之出队，
-        # 否则它们日后被别处删掉时会被错误地重新插回镜像。
+        # `_recent` 按上传时间先后排列，仅将远端快照中尚未出现的记录插入队首。
+        # 已在远端列表出现的记录随之移出 `_recent`，避免后续被其他操作删除后重新插回镜像。
         pending = [image_id for image_id in self._recent if image_id not in remote_ids and image_id not in deleted]
         merged = list(dict.fromkeys(list(reversed(pending)) + remote_ids))
         self._entries = merged
@@ -286,26 +280,27 @@ class MediaImageRegistry:
         self._loaded = True
 
     async def ensure_loaded(self) -> Optional[int]:
-        """首次使用时懒同步一次；已同步过则直接返回本地总数。"""
+        """首次使用时按需同步一次，已同步过则直接返回本机记录的总数。"""
 
         if self._loaded:
             return self._total
         return await self.sync()
 
-    def record_upload(self, image_id: str) -> None:
-        """把刚上传成功的图片记到镜像队首（最新）。"""
+    async def record_upload(self, image_id: str) -> None:
+        """在镜像互斥锁保护下将新上传成功的图片记录插入队首。"""
 
         if not isinstance(image_id, str) or not image_id:
             return
-        self._recent.append(image_id)
-        if image_id in self._entries:
-            return
-        self._entries.insert(0, image_id)
-        if self._loaded:
-            self._total = (self._total or 0) + 1
+        async with self._delete_lock:
+            self._recent.append(image_id)
+            if image_id in self._entries:
+                return
+            self._entries.insert(0, image_id)
+            if self._loaded:
+                self._total = (self._total or 0) + 1
 
     def forget(self, image_id: str) -> None:
-        """从镜像里移除一张已删除的图片。"""
+        """从本机镜像中移除已删除的图片。"""
 
         if image_id in self._entries:
             self._entries.remove(image_id)
@@ -315,37 +310,43 @@ class MediaImageRegistry:
             self._recent.remove(image_id)
 
     async def delete(self, image_id: str) -> Any:
-        """删除一张图片，并同步更新本地镜像。
+        """删除指定图片并同步更新本机镜像。
 
-        与容量水位触发的删除共用同一把锁，避免「手动删某张」和「后台弹队尾」交错
-        执行时同一张图片被删两次。
+        与容量水位触发的删除及上传记录共用同一互斥锁，并在失败回滚时按相邻元素重新定位。
         """
 
         async with self._delete_lock:
-            # 按 id 删除不依赖完整列表：镜像未同步过时只删远端，本地不臆造条目。
-            index = self._entries.index(image_id) if image_id in self._entries else None
-            if index is not None:
+            # 镜像尚未同步时仅删除远端记录，避免在本机构造不完整条目。
+            existed = False
+            next_entry: Optional[str] = None
+            if image_id in self._entries:
+                index = self._entries.index(image_id)
+                next_entry = self._entries[index + 1] if index + 1 < len(self._entries) else None
                 del self._entries[index]
                 self._decrement_locked()
+                existed = True
             try:
                 result = await self.api.delete_media_image(image_id)
             except Exception as exc:
                 if extract_exception_error_code(exc) == MEDIA_IMAGE_NOT_FOUND_CODE:
-                    # 远端已经不存在，本地镜像保持移除状态即可。
+                    # 远端已不存在该图片，保持本机移除状态即可。
                     self._remember_deleted(image_id)
                     return None
-                if index is not None:
-                    self._entries.insert(index, image_id)
+                if existed and image_id not in self._entries:
+                    if next_entry is not None and next_entry in self._entries:
+                        self._entries.insert(self._entries.index(next_entry), image_id)
+                    else:
+                        self._entries.append(image_id)
                     self._increment_locked()
                 raise
             self._remember_deleted(image_id)
             return result
 
     async def release_oldest(self, *, count: int = 1, protect: Collection[str] = ()) -> Tuple[str, ...]:
-        """从队尾（最旧）依次删除 ``count`` 张图片，返回实际删除的 ``image_id``。"""
+        """从队尾依次删除 ``count`` 张最旧图片，返回实际删除的 ``image_id``。"""
 
         if isinstance(count, bool) or not isinstance(count, int) or count < 1:
-            raise ValueError("count must be a positive integer")
+            raise ValueError("count 必须为正整数")
         if not self._loaded:
             await self.ensure_loaded()
         deleted: List[str] = []
@@ -364,7 +365,7 @@ class MediaImageRegistry:
         *,
         protect: Collection[str] = (),
     ) -> Optional[str]:
-        """检查容量水位，达到时删除队尾一张图片并返回其 ``image_id``。"""
+        """检查容量水位，达到阈值时删除队尾 1 张图片并返回其 ``image_id``。"""
 
         if not policy.enabled or self._closed:
             return None
@@ -382,7 +383,7 @@ class MediaImageRegistry:
                 if await self._delete_locked(image_id):
                     break
             self.logger.info(
-                "[botpy] 素材图片达到容量水位 %s/%s，已删除最旧的一张 %s",
+                "[botpy] 素材图片达到容量水位 %s/%s，已删除最旧图片：%s",
                 current,
                 policy.max_count,
                 image_id,
@@ -395,7 +396,7 @@ class MediaImageRegistry:
         *,
         protect: Collection[str] = (),
     ) -> Optional["asyncio.Task[None]"]:
-        """派发一个后台任务检查容量；任务异常只记日志，不影响上传结果。"""
+        """派发后台任务检查容量水位，任务异常仅记录日志而不影响上传结果。"""
 
         if not policy.enabled or self._closed:
             return None
@@ -404,7 +405,7 @@ class MediaImageRegistry:
         return task
 
     def schedule_sync(self) -> Optional["asyncio.Task[None]"]:
-        """派发一个后台任务，全量同步一次远端列表。"""
+        """派发后台任务全量同步一次远端列表。"""
 
         if self._closed:
             return None
@@ -413,7 +414,7 @@ class MediaImageRegistry:
         return task
 
     async def aclose(self) -> None:
-        """取消仍在进行的后台任务。"""
+        """取消仍在运行的后台任务。"""
 
         self._closed = True
         pending = [task for task in self._tasks if not task.done()]
@@ -433,8 +434,8 @@ class MediaImageRegistry:
             await self.check_capacity(policy, protect=protect)
         except asyncio.CancelledError:
             raise
-        except Exception as exc:  # 后台任务不把异常抛回事件循环
-            self.logger.warning("[botpy] 素材图片容量检查失败: %s", exc)
+        except Exception as exc:  # 后台任务内部拦截异常，防止未捕获异常扩散至事件循环。
+            self.logger.warning("[botpy] 素材图片容量检查失败：%s", exc)
 
     async def _run_sync(self) -> None:
         try:
@@ -442,7 +443,7 @@ class MediaImageRegistry:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            self.logger.warning("[botpy] 素材图片列表同步失败: %s", exc)
+            self.logger.warning("[botpy] 素材图片列表同步失败：%s", exc)
 
     def _track(self, task: "asyncio.Task[None]") -> None:
         self._tasks.add(task)
@@ -466,7 +467,8 @@ class MediaImageRegistry:
                 self._remember_deleted(image_id)
                 self._decrement_locked()
                 return False
-            self._entries.append(image_id)
+            if image_id not in self._entries:
+                self._entries.append(image_id)
             raise
         self._remember_deleted(image_id)
         self._decrement_locked()
@@ -486,10 +488,10 @@ class MediaImageRegistry:
 
 
 class MediaImageUploader:
-    """执行素材图片的 prepare → PUT → complete 三步上传。
+    """执行素材图片的 prepare、PUT 与 complete 3 步上传流程。
 
-    图片数量触顶时（``40035007``），会按 :class:`MediaImageQuotaPolicy` 从本地镜像
-    的队尾（最旧）开始删除图片再重新申请上传；删除记录通过
+    图片数量达到上限（错误代码 ``40035007``）时，按 :class:`MediaImageQuotaPolicy`
+    从本机镜像队尾删除最旧图片后重新申请上传，删除记录通过
     :attr:`MediaImageUploadResult.released_images` 返回。每次上传成功后还会按
     :class:`MediaImageCapacityPolicy` 派发后台任务检查容量水位。
     """
@@ -504,7 +506,7 @@ class MediaImageUploader:
         registry: Optional[MediaImageRegistry] = None,
     ) -> None:
         self.api = api
-        self.logger = logger or logging.get_logger()
+        self.logger = logger or get_logger("botpy.protocol.media_image")
         self.quota_policy = quota_policy or MediaImageQuotaPolicy()
         self.capacity_policy = capacity_policy or MediaImageCapacityPolicy()
         self.registry = registry or MediaImageRegistry(api, logger=self.logger)
@@ -521,53 +523,51 @@ class MediaImageUploader:
         quota_policy: Optional[MediaImageQuotaPolicy] = None,
         capacity_policy: Optional[MediaImageCapacityPolicy] = None,
     ) -> MediaImageUploadResult:
-        """上传一张图片并返回引用链接。
+        """上传 1 张图片并返回引用链接。
 
-        ``data`` 与 ``local_path`` 必须二选一；``content_type`` 省略时按扩展名推断。
-        ``alt`` 是 Markdown 图片的替代文本，省略时用文件名（不含扩展名）。
-        ``quota_policy`` 省略时使用实例默认策略；``capacity_policy`` 同理。
+        ``data`` 与 ``local_path`` 必须恰好提供一项。省略 ``content_type`` 时按扩展名推断。
+        省略 ``alt`` 时使用不包含扩展名的文件名。省略 ``quota_policy`` 或 ``capacity_policy``
+        时使用实例默认策略。
         """
 
         if (data is None) == (local_path is None):
-            raise ValueError("exactly one of data or local_path is required")
+            raise ValueError("必须在 data 和 local_path 中恰好提供一项")
         if file_name is not None and not isinstance(file_name, str):
-            raise TypeError("file_name must be a string")
+            raise TypeError("file_name 必须为字符串")
         if content_type is not None and not isinstance(content_type, str):
-            raise TypeError("content_type must be a string")
+            raise TypeError("content_type 必须为字符串")
         if alt is not None and not isinstance(alt, str):
-            raise TypeError("alt must be a string")
+            raise TypeError("alt 必须为字符串")
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
-            raise ValueError("timeout must be a positive number")
+            raise ValueError("timeout 必须大于 0")
         if quota_policy is not None and not isinstance(quota_policy, MediaImageQuotaPolicy):
-            raise TypeError("quota_policy must be a MediaImageQuotaPolicy")
+            raise TypeError("quota_policy 必须为 MediaImageQuotaPolicy 实例")
         if capacity_policy is not None and not isinstance(capacity_policy, MediaImageCapacityPolicy):
-            raise TypeError("capacity_policy must be a MediaImageCapacityPolicy")
+            raise TypeError("capacity_policy 必须为 MediaImageCapacityPolicy 实例")
         policy = quota_policy or self.quota_policy
         capacity = capacity_policy or self.capacity_policy
 
         if data is not None:
             if not isinstance(data, bytes):
-                raise TypeError("data must be bytes")
+                raise TypeError("data 必须为 bytes")
             payload = data
             display_name = file_name or "image.png"
         else:
             path = Path(local_path)
-            if path.is_symlink() or not path.is_file():
-                raise ValueError("local_path must point to a regular file and may not be a symlink")
-            payload = await asyncio.to_thread(path.read_bytes)
+            payload = await asyncio.to_thread(_read_local_image, path)
             display_name = file_name or path.name
 
         if not payload:
-            raise ValueError("image data must not be empty")
+            raise ValueError("图片数据不能为空")
         file_size = len(payload)
         if file_size > MEDIA_IMAGE_MAX_SIZE:
-            raise ValueError(f"image size {file_size} exceeds the {MEDIA_IMAGE_MAX_SIZE} byte limit")
+            raise ValueError(f"图片大小 {file_size} 字节超过上限 {MEDIA_IMAGE_MAX_SIZE} 字节")
 
         expected_type = guess_media_image_content_type(display_name)
         if expected_type is None:
-            raise ValueError("file_name must end with .png, .jpg, .jpeg, .gif or .webp")
+            raise ValueError("file_name 必须以 .png、.jpg、.jpeg、.gif 或 .webp 结尾")
         if content_type is not None and content_type != expected_type:
-            raise ValueError("content_type does not match the file_name extension")
+            raise ValueError("content_type 与 file_name 扩展名不匹配")
         content_type = content_type or expected_type
 
         md5, sha1 = await asyncio.to_thread(_hash_media_image, payload)
@@ -627,7 +627,7 @@ class MediaImageUploader:
             released_images=tuple(released),
         )
         if result.image_id:
-            self.registry.record_upload(result.image_id)
+            await self.registry.record_upload(result.image_id)
             self.registry.schedule_capacity_check(capacity, protect=(result.image_id,))
         return result
 
@@ -639,8 +639,6 @@ class MediaImageUploader:
         released: List[str],
         rounds: int,
     ) -> Tuple[Mapping[str, Any], List[str], int]:
-        """执行一次平台调用；命中 40035007 时释放配额后重试。"""
-
         while True:
             try:
                 return await call(), released, rounds
@@ -649,13 +647,13 @@ class MediaImageUploader:
                     raise
                 if not policy.enabled:
                     raise MediaImageQuotaExceededError(
-                        "media image quota is exhausted and automatic release is disabled",
+                        "素材图片配额已用尽，且已停用自动释放",
                         deleted=len(released),
                         max_rounds=policy.max_rounds,
                     ) from exc
                 if rounds >= policy.max_rounds:
                     raise MediaImageQuotaExceededError(
-                        "media image quota is still exhausted after releasing the oldest page",
+                        "释放最旧图片后素材图片配额仍已用尽",
                         deleted=len(released),
                         max_rounds=policy.max_rounds,
                     ) from exc
@@ -663,7 +661,7 @@ class MediaImageUploader:
                 release = await self.release_quota(policy)
                 if not release.deleted:
                     raise MediaImageQuotaExceededError(
-                        "media image quota is exhausted and the oldest page has nothing to release",
+                        "素材图片配额已用尽，且无可供释放的历史图片",
                         total=release.total,
                         deleted=len(released),
                         max_rounds=policy.max_rounds,
@@ -671,25 +669,24 @@ class MediaImageUploader:
                 released.extend(release.deleted)
 
     async def release_quota(self, policy: Optional[MediaImageQuotaPolicy] = None) -> MediaImageQuotaRelease:
-        """从本地镜像队尾（最旧）删除图片，腾出配额。
+        """从本机镜像队尾删除最旧图片以释放配额。
 
-        ``protect`` 中的图片会被跳过；``delete_per_round`` 为 ``None`` 时按最近一次
-        同步的页大小整页删除。删除时若平台返回「图片不存在」（并发删除），按已删除
-        处理，不中断流程。
+        ``protect`` 中的图片会自动跳过。``delete_per_round`` 为 ``None`` 时按最近一次
+        同步的页大小整页删除。若远端提示图片不存在，则按已删除处理并继续流程。
         """
 
         policy = policy or self.quota_policy
         if not isinstance(policy, MediaImageQuotaPolicy):
-            raise TypeError("policy must be a MediaImageQuotaPolicy")
+            raise TypeError("policy 必须为 MediaImageQuotaPolicy 实例")
 
-        # 先取「删除前」的总数，删完再报给调用方；镜像未同步过时同步一次。
+        # 先获取删除前的有效图片总数并在删除后返回，镜像未同步时先执行一次同步。
         total = await self.registry.ensure_loaded()
         if total is None:
             total = self.registry.total
         count = policy.delete_per_round if policy.delete_per_round is not None else self.registry.page_size
         deleted = await self.registry.release_oldest(count=count, protect=policy.protect)
         if deleted:
-            self.logger.info("[botpy] 素材图片配额已满，自动删除最旧的 %s 张", len(deleted))
+            self.logger.info("[botpy] 素材图片配额已满，已自动删除最旧的 %s 张图片", len(deleted))
         return MediaImageQuotaRelease(total=total, deleted=deleted)
 
 

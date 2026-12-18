@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 from typing import TypedDict, List
 
-from botpy.types.user import User
+from .user import User
 
 
 class GuildPayload(TypedDict):
@@ -38,7 +38,7 @@ class GuildRoles(TypedDict):
 
 
 class GuildMembers(TypedDict):
-    user: List[User]
+    user: User
     nick: str
     roles: List[Role]
     joined_at: str

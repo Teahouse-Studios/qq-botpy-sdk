@@ -1,11 +1,14 @@
-from .api import BotAPI
+from typing import TYPE_CHECKING, Any, Mapping
+
 from .types import interaction
+
+if TYPE_CHECKING:
+    from .api import BotAPI
 
 
 class Interaction:
     __slots__ = (
         "_api",
-        "_ctx",
         "id",
         "application_id",
         "type",
@@ -22,8 +25,9 @@ class Interaction:
         "version",
     )
 
-    def __init__(self, api: BotAPI, event_id, data: interaction.InteractionPayload):
+    def __init__(self, api: "BotAPI", event_id: Any, data: interaction.InteractionPayload):
         self._api = api
+        data = data if isinstance(data, Mapping) else {}
 
         self.id = data.get("id", None)
         self.type = data.get("type", None)
@@ -31,7 +35,7 @@ class Interaction:
         self.chat_type = data.get("chat_type", None)
         self.application_id = data.get("application_id", None)
         self.event_id = event_id
-        self.data = self._Data(data.get("data", {}))
+        self.data = self._Data(data.get("data") or {})
         self.guild_id = data.get("guild_id", None)
         self.channel_id = data.get("channel_id", None)
         self.user_openid = data.get("user_openid", None)
@@ -47,19 +51,21 @@ class Interaction:
         """向平台确认本次交互处理结果。"""
 
         if not self.id:
-            raise ValueError("interaction id is required")
+            raise ValueError("确认交互结果需要提供 interaction id")
         return await self._api.on_interaction_result(self.id, code, data)
 
     class _Data:
         def __init__(self, data):
+            data = data if isinstance(data, Mapping) else {}
             self.type = data.get("type", None)
-            self.resolved = Interaction._Resolved(data.get("resolved", None))
+            self.resolved = Interaction._Resolved(data.get("resolved") or {})
 
         def __repr__(self):
             return str(self.__dict__)
 
     class _Resolved:
         def __init__(self, data):
+            data = data if isinstance(data, Mapping) else {}
             self.button_id = data.get("button_id", None)
             self.button_data = data.get("button_data", None)
             self.message_id = data.get("message_id", None)

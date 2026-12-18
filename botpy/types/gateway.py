@@ -6,7 +6,7 @@ from .user import Member
 
 
 class WsContext(TypedDict):
-    id: str  # 被动事件里携带的上下文信息，目前仅有部分事件支持
+    id: str  # 被动事件中携带的上下文信息，仅有部分事件支持。
 
 
 class UserPayload(TypedDict):
@@ -35,7 +35,7 @@ ARKType = ArkType
 
 
 class ARKData(TypedDict, total=False):
-    """ARK 结构化卡片数据；``ark_type`` 决定 ``fields`` 的模板字段。"""
+    """ARK 结构化卡片数据，``fields`` 的模板字段由 ``ark_type`` 确定。"""
 
     prompt: str
     ark_type: ArkType
@@ -47,7 +47,7 @@ ArkData = ARKData
 
 
 class MsgElement(TypedDict, total=False):
-    """``msg_elements`` 中的一条消息元素（如被引用消息、合并转发内的消息）。"""
+    """``msg_elements`` 中的消息元素（例如被引用消息或合并转发中的消息）。"""
 
     msg_idx: str
     message_type: int

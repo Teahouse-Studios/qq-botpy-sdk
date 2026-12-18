@@ -1,19 +1,23 @@
-from .api import BotAPI
+from typing import TYPE_CHECKING, Any
+
 from .types import reaction
+
+if TYPE_CHECKING:
+    from .api import BotAPI
 
 
 class Reaction:
     __slots__ = (
         "_api",
-        "_ctx",
         "user_id",
         "channel_id",
         "guild_id",
         "emoji",
         "target",
-        "event_id")
+        "event_id",
+    )
 
-    def __init__(self, api: BotAPI, event_id, data: reaction.Reaction):
+    def __init__(self, api: "BotAPI", event_id: Any, data: reaction.Reaction):
         self._api = api
 
         self.user_id = data.get("user_id", None)
@@ -24,7 +28,7 @@ class Reaction:
         self.event_id = event_id
 
     def __repr__(self):
-        return str({items: str(getattr(self, items)) for items in self.__slots__ if not items.startswith('_')})
+        return str({items: str(getattr(self, items)) for items in self.__slots__ if not items.startswith("_")})
 
     class _Emoji:
         def __init__(self, data):
@@ -37,7 +41,7 @@ class Reaction:
     class _Target:
         def __init__(self, data):
             self.id = data.get("id", None)
-            self.type = data.get("type", None)   # 0: 消息 1: 帖子 2: 评论 3: 回复
+            self.type = data.get("type", None)  # 目标类型取值包括 0（消息）、1（帖子）、2（评论）和 3（回复）。
 
         def __repr__(self):
             return str(self.__dict__)

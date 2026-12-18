@@ -25,18 +25,18 @@ class MyClient(botpy.Client):
         _log.info("用户删除机器人：" + str(event))
 
     async def on_c2c_msg_reject(self, event: C2CManageEvent):
-        _log.info("用户关闭机器人主动消息：" + str(event))
+        _log.info("用户停用机器人主动消息：" + str(event))
 
     async def on_c2c_msg_receive(self, event: C2CManageEvent):
-        _log.info("用户打开机器人主动消息：" + str(event))
+        _log.info("用户启用机器人主动消息：" + str(event))
 
 
 if __name__ == "__main__":
-    # 通过预设置的类型，设置需要监听的事件通道
+    # 通过预设类型设置需要监听的事件通道。
     # intents = botpy.Intents.none()
     # intents.public_messages=True
 
-    # 通过kwargs，设置需要监听的事件通道
+    # 通过 kwargs 设置需要监听的事件通道。
     intents = botpy.Intents(public_messages=True)
     client = MyClient(intents=intents)
     client.run(appid=test_config["appid"], secret=test_config["secret"])

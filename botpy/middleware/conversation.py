@@ -1,21 +1,16 @@
-import inspect
-import time
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Callable, Dict, Iterable, Mapping, Optional, Protocol, Union
+import time
+from typing import Any, Callable, Deque, Iterable, Mapping, Optional, Protocol, Set
 
+from .._internal.async_utils import maybe_await
 from ..protocol.models import InboundAttachment
+from ..storage.adapters import HistoryEntry, RefEntry
 from .base import Middleware, MiddlewareContext, resolve_policy
 
-
-@dataclass(frozen=True)
-class HistoryEntry:
-    sender_id: str
-    content: str
-    timestamp: int
-    message_id: str
-    sender_name: Optional[str] = None
+# 进程内会话历史存储默认最多保留的会话数量，超出时按 LRU 淘汰最久未活跃会话。
+DEFAULT_MAX_HISTORY_GROUPS = 10_000
 
 
 class HistoryStore(Protocol):
@@ -24,41 +19,56 @@ class HistoryStore(Protocol):
     def list(self, group_key: str, limit: int) -> Any: ...
 
 
-class MemoryHistoryStore:
-    """按会话保存固定长度历史记录的内存 Store。"""
+@dataclass
+class _HistoryBuffer:
+    entries: Deque[HistoryEntry] = field(default_factory=deque)
+    message_ids: Set[str] = field(default_factory=set)
 
-    def __init__(self) -> None:
-        self._buffers: Dict[str, list[HistoryEntry]] = {}
+
+class MemoryHistoryStore:
+    """按会话保存固定长度历史记录的内存存储，支持会话数上限与 O(1) 去重。"""
+
+    def __init__(self, *, max_groups: Optional[int] = DEFAULT_MAX_HISTORY_GROUPS) -> None:
+        if max_groups is not None:
+            if isinstance(max_groups, bool) or not isinstance(max_groups, int) or max_groups < 1:
+                raise ValueError("max_groups 必须为正整数或 None")
+        self.max_groups = max_groups
+        self._buffers: "OrderedDict[str, _HistoryBuffer]" = OrderedDict()
 
     def append(self, group_key: str, entry: HistoryEntry, limit: int) -> None:
-        buffer = self._buffers.setdefault(group_key, [])
-        if any(existing.message_id == entry.message_id for existing in buffer):
+        if limit < 1:
+            raise ValueError("limit 必须大于 0")
+        buffer = self._buffers.get(group_key)
+        if buffer is None:
+            if self.max_groups is not None:
+                while len(self._buffers) >= self.max_groups:
+                    self._buffers.popitem(last=False)
+            buffer = _HistoryBuffer()
+            self._buffers[group_key] = buffer
+        else:
+            self._buffers.move_to_end(group_key)
+
+        if entry.message_id in buffer.message_ids:
             return
-        buffer.append(entry)
-        if len(buffer) > limit:
-            del buffer[: len(buffer) - limit]
+        buffer.entries.append(entry)
+        buffer.message_ids.add(entry.message_id)
+        while len(buffer.entries) > limit:
+            dropped = buffer.entries.popleft()
+            buffer.message_ids.discard(dropped.message_id)
 
     def list(self, group_key: str, limit: int) -> list[HistoryEntry]:
-        return list(self._buffers.get(group_key, ())[-limit:])
+        buffer = self._buffers.get(group_key)
+        if buffer is None:
+            return []
+        self._buffers.move_to_end(group_key)
+        entries = list(buffer.entries)
+        return entries[-limit:] if limit < len(entries) else entries
 
     def clear(self, group_key: str) -> None:
         self._buffers.pop(group_key, None)
 
     def __len__(self) -> int:
         return len(self._buffers)
-
-
-@dataclass(frozen=True)
-class RefEntry:
-    message_id: str
-    sender_id: str
-    content: str
-    timestamp: Optional[str] = None
-    sender_name: Optional[str] = None
-    author_is_bot: Optional[bool] = None
-    scope: Optional[str] = None
-    attachments: tuple[InboundAttachment, ...] = ()
-    extra: Mapping[str, Any] = field(default_factory=dict)
 
 
 class RefIndexStore(Protocol):
@@ -68,11 +78,11 @@ class RefIndexStore(Protocol):
 
 
 class MemoryRefIndexStore:
-    """带 LRU 淘汰的内存引用消息索引。"""
+    """支持 LRU 淘汰策略的内存引用消息索引。"""
 
     def __init__(self, max_size: int = 500) -> None:
         if max_size < 1:
-            raise ValueError("max_size must be positive")
+            raise ValueError("max_size 必须大于 0")
         self.max_size = max_size
         self._entries: "OrderedDict[str, RefEntry]" = OrderedDict()
 
@@ -109,10 +119,10 @@ def history_buffer(
     record_on_skip: bool = True,
     group_key: Optional[Callable[[MiddlewareContext], Optional[str]]] = None,
 ) -> Middleware:
-    """记录群聊最近消息，并把当前消息之前的历史写入 ``state['history']``。"""
+    """记录群聊最近消息，并将当前消息之前的历史写入 ``state['history']``。"""
 
     if limit < 1:
-        raise ValueError("history limit must be positive")
+        raise ValueError("limit 必须大于 0")
     history_store = store if store is not None else MemoryHistoryStore()
     get_key = group_key or _default_history_key
 
@@ -126,11 +136,13 @@ def history_buffer(
             effective_limit = 1
 
         try:
-            history = await _maybe_await(history_store.list(key, effective_limit))
+            history = await maybe_await(history_store.list(key, effective_limit))
         except Exception as exc:
-            context.log.error("[botpy] 读取消息历史失败: %s", exc)
+            context.log.error("[botpy] 读取消息历史失败：%s", exc)
             history = []
-        context.state["history"] = list(history or ())
+        history_list = list(history or ())
+        context.history = history_list
+        context.state["history"] = history_list
 
         entry = HistoryEntry(
             sender_id=context.message.author_id or "",
@@ -156,10 +168,10 @@ def quote_ref(
     enrich_entry: Optional[Callable[[RefEntry, MiddlewareContext], Any]] = None,
     prefer_msg_elements: bool = True,
 ) -> Middleware:
-    """记录 msg_idx 映射，并解析当前消息的 ref_msg_idx 引用。"""
+    """记录 ``msg_idx`` 映射，并解析当前消息的 ``ref_msg_idx`` 引用。"""
 
     if content_limit < 0:
-        raise ValueError("content_limit must be non-negative")
+        raise ValueError("content_limit 必须大于或等于 0")
     ref_store = store if store is not None else MemoryRefIndexStore(max_size=max_size)
 
     async def middleware(context: MiddlewareContext, next_call) -> None:
@@ -177,11 +189,11 @@ def quote_ref(
                 attachments=tuple(context.message.attachments),
             )
             if enrich_entry is not None:
-                entry = await _maybe_await(enrich_entry(entry, context))
+                entry = await maybe_await(enrich_entry(entry, context))
             try:
-                await _maybe_await(ref_store.set(key, entry))
+                await maybe_await(ref_store.set(key, entry))
             except Exception as exc:
-                context.log.error("[botpy] 写入引用消息索引失败: %s", exc)
+                context.log.error("[botpy] 写入引用消息索引失败：%s", exc)
 
         ref_key = metadata.get("ref_msg_idx")
         if ref_key is not None:
@@ -203,14 +215,14 @@ def envelope_formatter(
     include_sender: bool = True,
     formatter: Optional[Callable[[MiddlewareContext], Any]] = None,
 ) -> Middleware:
-    """把发送者、引用、历史和当前消息组装为适合模型输入的结构化信封。"""
+    """将发送者、引用、历史与当前消息组装为适合模型输入的结构化封装文本。"""
 
     if history_limit < 0:
-        raise ValueError("history_limit must be non-negative")
+        raise ValueError("history_limit 必须大于或等于 0")
 
     async def middleware(context: MiddlewareContext, next_call) -> None:
         if formatter is not None:
-            envelope = await _maybe_await(formatter(context))
+            envelope = await maybe_await(formatter(context))
         else:
             envelope = _build_envelope(
                 context,
@@ -218,7 +230,9 @@ def envelope_formatter(
                 include_quote=include_quote,
                 include_sender=include_sender,
             )
-        context.state["envelope"] = str(envelope)
+        envelope_text = str(envelope)
+        context.envelope = envelope_text
+        context.state["envelope"] = envelope_text
         await next_call()
 
     return middleware
@@ -236,9 +250,9 @@ async def _append_history(
     context: MiddlewareContext,
 ) -> None:
     try:
-        await _maybe_await(store.append(key, entry, limit))
+        await maybe_await(store.append(key, entry, limit))
     except Exception as exc:
-        context.log.error("[botpy] 写入消息历史失败: %s", exc)
+        context.log.error("[botpy] 写入消息历史失败：%s", exc)
 
 
 async def _resolve_quote(
@@ -249,14 +263,14 @@ async def _resolve_quote(
     prefer_msg_elements: bool,
 ) -> None:
     try:
-        entry = await _maybe_await(store.get(ref_key))
+        entry = await maybe_await(store.get(ref_key))
     except Exception as exc:
-        context.log.error("[botpy] 读取引用消息索引失败: %s", exc)
+        context.log.error("[botpy] 读取引用消息索引失败：%s", exc)
         entry = None
     elements_quote = _quote_from_elements(context.message.metadata.get("msg_elements"))
     if elements_quote is not None and (prefer_msg_elements or entry is None):
         raw_content, attachments, text = elements_quote
-        context.state["quote"] = ResolvedQuote(
+        resolved = ResolvedQuote(
             ref_key=ref_key,
             source="msg_elements",
             raw_content=raw_content,
@@ -264,7 +278,7 @@ async def _resolve_quote(
             text=text,
         )
     elif entry is not None:
-        context.state["quote"] = ResolvedQuote(
+        resolved = ResolvedQuote(
             ref_key=ref_key,
             source="store",
             entry=entry,
@@ -272,7 +286,9 @@ async def _resolve_quote(
             text=_entry_text(entry),
         )
     else:
-        context.state["quote"] = ResolvedQuote(ref_key=ref_key, source="none", text="")
+        resolved = ResolvedQuote(ref_key=ref_key, source="none", text="")
+    context.quote = resolved
+    context.state["quote"] = resolved
 
 
 def _quote_from_elements(value: Any) -> Optional[tuple[str, tuple[InboundAttachment, ...], str]]:
@@ -334,7 +350,7 @@ def _build_envelope(
         target = context.reply_target.target_id
         sections.append(f"<from>\nuser: {sender}\nscope: {scope}({target})\n</from>")
 
-    quote = context.state.get("quote")
+    quote = context.state.get("quote", context.quote)
     if include_quote and isinstance(quote, ResolvedQuote) and quote.text:
         sender = None
         if quote.entry is not None:
@@ -342,7 +358,7 @@ def _build_envelope(
         line = f"{sender}: {quote.text}" if sender else quote.text
         sections.append(f"<reply_to>\n{line}\n</reply_to>")
 
-    history = context.state.get("history")
+    history = context.state.get("history", context.history)
     if isinstance(history, list) and history_limit > 0:
         lines = []
         for entry in history[-history_limit:]:
@@ -375,7 +391,3 @@ def _parse_timestamp(value: Optional[str]) -> int:
 
 def _optional_string(value: Any) -> Optional[str]:
     return str(value) if value is not None else None
-
-
-async def _maybe_await(value: Any) -> Any:
-    return await value if inspect.isawaitable(value) else value

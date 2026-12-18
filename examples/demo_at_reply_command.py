@@ -16,9 +16,9 @@ _log = logging.get_logger()
 @Commands("你好", "hello")
 async def hello(api: BotAPI, message: Message, params=None):
     _log.info(params)
-    # 第一种用reply发送消息
+    # 第一种方式通过 reply 发送消息。
     await message.reply(content=params)
-    # 第二种用api.post_message发送消息
+    # 第二种方式通过 api.post_message 发送消息。
     await api.post_message(channel_id=message.channel_id, content=params, msg_id=message.id)
     return True
 
@@ -26,16 +26,16 @@ async def hello(api: BotAPI, message: Message, params=None):
 @Commands("晚安")
 async def good_night(api: BotAPI, message: Message, params=None):
     _log.info(params)
-    # 第一种用reply发送消息
+    # 第一种方式通过 reply 发送消息。
     await message.reply(content=params)
-    # 第二种用api.post_message发送消息
+    # 第二种方式通过 api.post_message 发送消息。
     await api.post_message(channel_id=message.channel_id, content=params, msg_id=message.id)
     return True
 
 
 class MyClient(botpy.Client):
     async def on_at_message_create(self, message: Message):
-        # 注册指令handler
+        # 注册命令处理器。
         handlers = [
             hello,
             good_night,
@@ -46,11 +46,11 @@ class MyClient(botpy.Client):
 
 
 if __name__ == "__main__":
-    # 通过预设置的类型，设置需要监听的事件通道
+    # 通过预设类型设置需要监听的事件通道。
     # intents = botpy.Intents.none()
     # intents.public_guild_messages=True
 
-    # 通过kwargs，设置需要监听的事件通道
+    # 通过 kwargs 设置需要监听的事件通道。
     intents = botpy.Intents(public_guild_messages=True)
     client = MyClient(intents=intents)
     client.run(appid=test_config["appid"], secret=test_config["secret"])

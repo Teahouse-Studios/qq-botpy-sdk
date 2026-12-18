@@ -1,55 +1,48 @@
 # -*- coding: utf-8 -*-
+"""SDK 日志初始化与 Loguru 桥接辅助函数。
 
-import os
-import sys
-import json
+导入该模块仅向 ``botpy`` 根日志记录器挂载 :class:`logging.NullHandler`。
+需要启用控制台、文件或 Loguru 输出时，请调用 :func:`configure_logging` 或 :func:`configure_loguru`。
+"""
+
 import inspect
-import yaml
+import json
 import logging
 import logging.config
-from typing import Any, Dict, List, Optional, Union
+import os
+import sys
 from logging.handlers import TimedRotatingFileHandler
-
-LOG_COLORS_CONFIG = {
-    "DEBUG": "cyan",
-    "INFO": "green",
-    "WARNING": "yellow",
-    "ERROR": "red",
-    "CRITICAL": "red",
-}
+from typing import Any, Dict, List, Optional, Union
 
 DEFAULT_LOGGER_NAME = "botpy"
 
 DEFAULT_PRINT_FORMAT = "\033[1;33m[%(levelname)s]\t(%(filename)s:%(lineno)s)%(funcName)s\t\033[0m%(message)s"
 DEFAULT_FILE_FORMAT = "%(asctime)s\t[%(levelname)s]\t(%(filename)s:%(lineno)s)%(funcName)s\t%(message)s"
-logging.basicConfig(format=DEFAULT_PRINT_FORMAT)
 
-DEFAULT_FILE_HANDLER = {
-    # 要实例化的Handler
+DEFAULT_FILE_HANDLER: Dict[str, Any] = {
     "handler": TimedRotatingFileHandler,
-    # 可选 Default to DEFAULT_FILE_FORMAT
-    "format": "%(asctime)s\t[%(levelname)s]\t(%(filename)s:%(lineno)s)%(funcName)s\t%(message)s",
-    # 可选 Default to DEBUG
+    "format": DEFAULT_FILE_FORMAT,
     "level": logging.DEBUG,
-    # 以下是Handler相关参数
     "when": "D",
     "backupCount": 7,
     "encoding": "utf-8",
-    # *特殊* 对于filename参数，其中如有 %(name)s 会在实例化阶段填入相应的日志name
-    "filename": os.path.join(os.getcwd(), "%(name)s.log"),
+    # 相对路径在实例化日志处理器时按当前工作目录解析，并将 %(name)s 替换为日志记录器名称。
+    "filename": "%(name)s.log",
 }
 
-# 存放已经获取的Logger
 logs: Dict[str, logging.Logger] = {}
-
-# 追加的handler
-_ext_handlers: List[dict] = []
-
+_ext_handlers: List[Dict[str, Any]] = []
 
 _LOG_RECORD_FIELDS = frozenset(logging.makeLogRecord({}).__dict__)
+_LOGGING_FILENAMES = frozenset({__file__, logging.__file__})
+
+_root_sdk_logger = logging.getLogger(DEFAULT_LOGGER_NAME)
+if not any(isinstance(handler, logging.NullHandler) for handler in _root_sdk_logger.handlers):
+    _root_sdk_logger.addHandler(logging.NullHandler())
+
 
 class LoguruHandler(logging.Handler):
-    """将标准库日志记录转发给 Loguru，且不强制依赖 ``loguru`` 包。"""
+    """将标准库日志记录转发至 Loguru，按需加载 ``loguru`` 包。"""
 
     def __init__(self, loguru_logger: Any = None, level: int = logging.NOTSET) -> None:
         super().__init__(level=level)
@@ -57,9 +50,7 @@ class LoguruHandler(logging.Handler):
             try:
                 from loguru import logger as loguru_logger
             except ImportError as exc:
-                raise RuntimeError(
-                    "Loguru is not installed; install it with `pip install loguru`"
-                ) from exc
+                raise RuntimeError("未安装 loguru，请先执行 pip install loguru 安装") from exc
         self.loguru_logger = loguru_logger
 
     def emit(self, record: logging.LogRecord) -> None:
@@ -68,9 +59,10 @@ class LoguruHandler(logging.Handler):
         except (AttributeError, ValueError, TypeError):
             level = record.levelno
 
-        frame = inspect.currentframe()
-        depth = 0
-        while frame is not None and frame.f_code.co_filename in {__file__, logging.__file__}:
+        getframe = getattr(sys, "_getframe", None)
+        frame = getframe(1) if callable(getframe) else inspect.currentframe()
+        depth = 1 if callable(getframe) else 0
+        while frame is not None and frame.f_code.co_filename in _LOGGING_FILENAMES:
             frame = frame.f_back
             depth += 1
 
@@ -92,13 +84,11 @@ def configure_loguru(
     remove_handlers: bool = True,
     propagate: bool = False,
 ) -> LoguruHandler:
-    """把 botpy 或根标准库 logger 转发到 Loguru。
+    """将 ``botpy`` 或根标准库日志记录器转发至 Loguru。
 
-    ``logger_name='botpy'`` 只接管 SDK 日志；传 ``None`` 时接管根 logger。
-    Loguru 的 sink、格式、轮转与异步队列仍由下游应用自行配置。
+    传入 ``logger_name="botpy"`` 时仅接管 SDK 日志，传入 ``None`` 时接管根日志记录器。
+    Loguru 的 sink、格式、轮转与异步队列仍由调用方自行配置。
     """
-
-    global _ext_handlers
 
     target_logger = logging.getLogger(logger_name) if logger_name else logging.getLogger()
     if remove_handlers:
@@ -117,118 +107,137 @@ def configure_loguru(
     return handler
 
 
-def get_handler(handler, name=DEFAULT_LOGGER_NAME):
+def get_handler(handler: Dict[str, Any], name: str = DEFAULT_LOGGER_NAME) -> logging.Handler:
+    """将日志处理器配置字典实例化为日志处理器。
+
+    :param handler: 处理器配置字典。
+    :param name: 动态文件路径参数，用于填充 ``filename`` 中的名称占位符。
+    :return: 实例化后的日志处理器。
     """
-    将handler字典实例化
-    :param handler: handler配置
-    :param name: 动态路径参数
-    :return: Handler
+
+    handler_config = handler.copy()
+    if "filename" in handler_config:
+        formatted_path = handler_config["filename"] % {"name": name}
+        if not os.path.isabs(formatted_path):
+            formatted_path = os.path.join(os.getcwd(), formatted_path)
+        handler_config["filename"] = formatted_path
+
+    level = handler_config.pop("level", None) or logging.DEBUG
+    log_format = handler_config.pop("format", None) or DEFAULT_FILE_FORMAT
+
+    handler_cls = handler_config.pop("handler")
+    instance = handler_cls(**handler_config)
+    instance.setLevel(level)
+    instance.setFormatter(logging.Formatter(log_format))
+    return instance
+
+
+def get_logger(name: Optional[str] = None) -> logging.Logger:
+    """获取并缓存指定名称的标准库日志记录器。
+
+    :param name: 日志记录器名称，省略时使用 ``botpy``。
+    :return: 对应的 :class:`logging.Logger` 实例。
     """
-    handler = handler.copy()
-    if "filename" in handler:
-        handler["filename"] = handler["filename"] % {"name": name}
 
-    lever = handler.get("level") or logging.DEBUG
-    _format = handler.get("format") or DEFAULT_FILE_FORMAT
+    logger_name = name or DEFAULT_LOGGER_NAME
+    if logger_name in logs:
+        return logs[logger_name]
 
-    for k in ["level", "format"]:
-        if k in handler:
-            handler.pop(k)
-
-    handler = handler.pop("handler")(**handler)
-    handler.setLevel(lever)
-    handler.setFormatter(logging.Formatter(_format))
-    return handler
-
-
-def get_logger(name=None):
-    global logs
-
-    if not name:
-        name = DEFAULT_LOGGER_NAME
-    if name in logs:
-        return logs[name]
-
-    logger = logging.getLogger(name)
-    # 从用户命令行接收是否打印debug日志
-    argv = sys.argv
-    if "-d" in argv or "--debug" in argv:
-        logger.setLevel(level=logging.DEBUG)
-    else:
-        logger.setLevel(logging.INFO)
-
-    # 添加额外handler
+    logger = logging.getLogger(logger_name)
     if _ext_handlers:
-        for handler in _ext_handlers:
-            logger.addHandler(get_handler(handler, name))
+        for handler_config in _ext_handlers:
+            logger.addHandler(get_handler(handler_config, logger_name))
 
-    logs[name] = logger
+    logs[logger_name] = logger
     return logger
 
 
 def configure_logging(
-        config: Union[str, dict] = None,
-        _format: str = None,
-        level: int = None,
-        bot_log: Union[bool, None] = True,
-        ext_handlers: Union[dict, List, bool] = None,
-        force: bool = False
+    config: Optional[Union[str, dict]] = None,
+    _format: Optional[str] = None,
+    level: Optional[int] = None,
+    bot_log: Optional[bool] = True,
+    ext_handlers: Union[dict, List[dict], bool, None] = False,
+    force: bool = False,
 ) -> None:
+    """按需初始化或修改 SDK 日志配置。
+
+    :param config: 日志配置字典或配置文件路径（支持 JSON、YAML 与 INI 格式）。
+    :param _format: 传给 ``logging.basicConfig`` 的日志格式字符串。
+    :param level: SDK 日志记录器的日志级别。
+    :param bot_log: 是否启用机器人日志。``True`` 表示启用，``None`` 表示清理扩展处理器，``False`` 表示同时停用向上传播。
+    :param ext_handlers: 额外的日志处理器配置，格式参见 ``DEFAULT_FILE_HANDLER``。
+        默认为 ``False``，传入 ``True`` 时启用默认轮转文件处理器。
+    :param force: 是否在 ``_ext_handlers`` 非空时强制继续追加处理器，避免多次初始化重复添加。
     """
-    修改日志配置
-    :param config: logging.config.dictConfig
-    :param _format: logging.basicConfig(format=_format)
-    :param level: 控制台输出level
-    :param bot_log: 是否启用bot日志 True/启用 None/禁用拓展 False/禁用拓展+控制台输出
-    :param ext_handlers: 额外的handler，格式参考 DEFAULT_FILE_HANDLER。Default to True(使用默认handler)
-    :param force: 是否在已追加handler(_ext_handlers)不为空时继续追加(避免因多次实例化Client类导致重复添加)
-    """
-    global _ext_handlers
 
     if config is not None:
         if isinstance(config, dict):
             logging.config.dictConfig(config)
         elif config.endswith(".json"):
-            with open(config) as file:
+            with open(config, encoding="utf-8") as file:
                 loaded_config = json.load(file)
                 logging.config.dictConfig(loaded_config)
         elif config.endswith((".yaml", ".yml")):
-            with open(config) as file:
+            try:
+                import yaml
+            except ImportError as exc:
+                raise RuntimeError("加载 YAML 日志配置需要安装 PyYAML，请先执行 pip install PyYAML 安装") from exc
+            with open(config, encoding="utf-8") as file:
                 loaded_config = yaml.safe_load(file)
                 logging.config.dictConfig(loaded_config)
         else:
-            # See the note about fileConfig() here:
-            # https://docs.python.org/3/library/logging.config.html#configuration-file-format
-            logging.config.fileConfig(
-                config, disable_existing_loggers=False
-            )
+            # 保留已初始化的外部日志记录器配置，参见 Python 标准库 fileConfig() 文档。
+            logging.config.fileConfig(config, disable_existing_loggers=False)
 
     if _format is not None:
         logging.basicConfig(format=_format, force=True)
 
     if level is not None:
-        for name, logger in logs.items():
+        logging.getLogger(DEFAULT_LOGGER_NAME).setLevel(level)
+        for logger in logs.values():
             logger.setLevel(level)
 
     if not bot_log:
         logger = logging.getLogger(DEFAULT_LOGGER_NAME)
         if bot_log is False:
             logger.propagate = False
-        if DEFAULT_LOGGER_NAME in logs:
-            logs.pop(DEFAULT_LOGGER_NAME)
+        logs.pop(DEFAULT_LOGGER_NAME, None)
 
         for handler in tuple(logger.handlers):
+            if isinstance(handler, logging.NullHandler):
+                continue
             logger.removeHandler(handler)
             handler.close()
+        if not any(isinstance(handler, logging.NullHandler) for handler in logger.handlers):
+            logger.addHandler(logging.NullHandler())
 
     if ext_handlers and (not _ext_handlers or force):
         if ext_handlers is True:
-            ext_handlers = [DEFAULT_FILE_HANDLER]
-        elif not isinstance(ext_handlers, list):
-            ext_handlers = [ext_handlers]
+            handler_configs: List[Dict[str, Any]] = [DEFAULT_FILE_HANDLER]
+        elif isinstance(ext_handlers, list):
+            handler_configs = list(ext_handlers)
+        else:
+            handler_configs = [ext_handlers]
 
-        _ext_handlers.extend(ext_handlers)
+        _ext_handlers.extend(handler_configs)
+        if DEFAULT_LOGGER_NAME not in logs:
+            logs[DEFAULT_LOGGER_NAME] = logging.getLogger(DEFAULT_LOGGER_NAME)
 
         for name, logger in logs.items():
-            for handler in ext_handlers:
-                logger.addHandler(get_handler(handler, name))
+            for handler_config in handler_configs:
+                logger.addHandler(get_handler(handler_config, name))
+
+
+__all__ = (
+    "DEFAULT_FILE_FORMAT",
+    "DEFAULT_FILE_HANDLER",
+    "DEFAULT_LOGGER_NAME",
+    "DEFAULT_PRINT_FORMAT",
+    "LoguruHandler",
+    "configure_logging",
+    "configure_loguru",
+    "get_handler",
+    "get_logger",
+    "logs",
+)

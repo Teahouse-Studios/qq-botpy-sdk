@@ -1,11 +1,14 @@
-from .api import BotAPI
+from typing import TYPE_CHECKING, Any
+
 from .types import guild
+
+if TYPE_CHECKING:
+    from .api import BotAPI
 
 
 class Guild:
     __slots__ = (
         "_api",
-        "_ctx",
         "id",
         "name",
         "icon",
@@ -15,10 +18,10 @@ class Guild:
         "max_members",
         "description",
         "joined_at",
-        "event_id"
+        "event_id",
     )
 
-    def __init__(self, api: BotAPI, event_id, data: guild.GuildPayload):
+    def __init__(self, api: "BotAPI", event_id: Any, data: guild.GuildPayload):
         self._api = api
 
         self.id = data.get("id", None)
@@ -33,4 +36,4 @@ class Guild:
         self.event_id = event_id
 
     def __repr__(self):
-        return str({items: str(getattr(self, items)) for items in self.__slots__ if not items.startswith('_')})
+        return str({items: str(getattr(self, items)) for items in self.__slots__ if not items.startswith("_")})

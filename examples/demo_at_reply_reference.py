@@ -15,12 +15,12 @@ _log = logging.get_logger()
 
 class MyClient(botpy.Client):
     async def on_ready(self):
-        _log.info(f"robot 「{self.robot.name}」 on_ready!")
+        _log.info(f"机器人“{self.robot.name}”已就绪")
 
     async def on_at_message_create(self, message: Message):
-        # 构造消息发送请求数据对象
+        # 构造引用消息参数对象。
         message_reference = Reference(message_id=message.id)
-        # 通过api发送回复消息
+        # 通过 API 发送引用回复消息。
         await self.api.post_message(
             channel_id=message.channel_id,
             content="<emoji:4>这是一条引用消息",
@@ -30,11 +30,11 @@ class MyClient(botpy.Client):
 
 
 if __name__ == "__main__":
-    # 通过预设置的类型，设置需要监听的事件通道
+    # 通过预设类型设置需要监听的事件通道。
     # intents = botpy.Intents.none()
     # intents.public_guild_messages=True
 
-    # 通过kwargs，设置需要监听的事件通道
+    # 通过 kwargs 设置需要监听的事件通道。
     intents = botpy.Intents(public_guild_messages=True)
     client = MyClient(intents=intents)
     client.run(appid=test_config["appid"], secret=test_config["secret"])
