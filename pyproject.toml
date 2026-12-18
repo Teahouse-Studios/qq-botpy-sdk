@@ -30,11 +30,11 @@ scheduler = [
     "APScheduler>=3.11.3,<4",
 ]
 webhook = [
-    "cryptography>=50.0.0,<51",
+    "cryptography>=51.0.1,<52",
 ]
 all = [
     "APScheduler>=3.11.3,<4",
-    "cryptography>=50.0.0,<51",
+    "cryptography>=51.0.1,<52",
     "PyYAML>=6.0.3,<7",
 ]
 
@@ -46,7 +46,7 @@ Issues = "https://github.com/Teahouse-Studios/qq-botpy-sdk/issues"
 [dependency-groups]
 dev = [
     "APScheduler>=3.11.3,<4",
-    "cryptography>=50.0.0,<51",
+    "cryptography>=51.0.1,<52",
     "PyYAML>=6.0.3,<7",
     "pre-commit>=4.6.1,<5",
 ]
