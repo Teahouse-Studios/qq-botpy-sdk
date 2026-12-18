@@ -1,7 +1,7 @@
 """仓库文档源与静态图片收集器。
 
 依据 ``SiteConfig`` 声明的页面映射与排除清单收集正式 Markdown 文档与图片资源，
-显式排除非正式文件（例如审计报告、PDF 与临时文件）。
+明确排除非正式文件（例如审计报告、PDF 与临时文件）。
 """
 
 from __future__ import annotations
@@ -22,23 +22,36 @@ def discover_pages(repo_root: Path, site_config: SiteConfig) -> list[PageSpec]:
     pages: list[PageSpec] = []
     seen_sources: set[str] = set()
     for spec in site_config.curated_pages:
-        source_path = resolved_root / spec.source_rel
-        if source_path.is_file() and source_path.name not in site_config.excluded_doc_filenames:
+        source_rel = Path(spec.source_rel).as_posix()
+        source_path = resolved_root / source_rel
+        if (
+            source_path.is_file()
+            and source_path.name not in site_config.excluded_doc_filenames
+            and source_rel not in site_config.excluded_doc_filenames
+        ):
             pages.append(spec)
-            seen_sources.add(spec.source_rel)
+            seen_sources.add(source_rel)
 
     docs_dir = resolved_root / "docs"
     if docs_dir.is_dir():
-        for entry in sorted(docs_dir.iterdir()):
-            if not entry.is_file() or entry.suffix.lower() != ".md":
+        dest_prefix = site_config.extra_docs_category.strip("/")
+        for entry in sorted(docs_dir.rglob("*.md")):
+            if not entry.is_file():
                 continue
-            if entry.name.startswith(".") or entry.name in site_config.excluded_doc_filenames:
+            rel_to_docs = entry.relative_to(docs_dir)
+            # 跳过构建工作目录（如 `_build`）与隐藏目录，避免收集临时构建产物。
+            if any(part.startswith(("_", ".")) for part in rel_to_docs.parts):
+                continue
+            rel_docs_posix = rel_to_docs.as_posix()
+            if entry.name in site_config.excluded_doc_filenames or rel_docs_posix in site_config.excluded_doc_filenames:
                 continue
             rel = entry.relative_to(resolved_root).as_posix()
             if rel in seen_sources:
                 continue
-            dest_prefix = site_config.extra_docs_category.strip("/")
-            dest_rel = f"{dest_prefix}/{entry.name}" if dest_prefix else entry.name
+            if dest_prefix and rel_to_docs.parts[0] != dest_prefix:
+                dest_rel = f"{dest_prefix}/{rel_docs_posix}"
+            else:
+                dest_rel = rel_docs_posix
             pages.append(PageSpec(source_rel=rel, dest_rel=dest_rel, category=site_config.extra_docs_category))
             seen_sources.add(rel)
     return pages

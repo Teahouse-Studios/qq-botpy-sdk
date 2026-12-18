@@ -1,6 +1,6 @@
 """公开 API 数据模型的 Markdown 渲染器。
 
-该模块仅消费 ``ApiModule`` 与 ``ProjectMetadata`` 并产出 ``RenderedPage``，不接触源码文件与 AST 解析。
+该模块读取 ``ApiModule`` 与 ``ProjectMetadata`` 并生成 ``RenderedPage``，独立于源码文件与 AST 解析。
 """
 
 from __future__ import annotations
@@ -58,7 +58,10 @@ def render_api_index(
     lines = [
         "# API 参考",
         "",
-        "本文整理了 `qq-botpy-sdk` 当前导出的公开模块索引与基础依赖信息，各分节页面在文档构建阶段从 `botpy/` 源码自动提取。",
+        (
+            "本文整理了 `qq-botpy-sdk` 当前导出的公开模块索引与基础依赖信息，"
+            "各分节页面在文档构建阶段从 `botpy/` 源码自动提取。"
+        ),
         "",
         "## 版本与环境",
         "",

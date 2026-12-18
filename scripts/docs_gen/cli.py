@@ -44,7 +44,7 @@ def build_parser(*, default_repo: Path | None = None) -> argparse.ArgumentParser
         sub.add_argument("--base", type=str, default=default_base, help="站点基础路径，例如 /qq-botpy-sdk/")
         if name == "build":
             sub.add_argument("--out-dir", type=Path, default=None, help="静态产物输出目录")
-            sub.add_argument("--offline", action="store_true", help="跳过在线 npm 安装，使用本地依赖")
+            sub.add_argument("--offline", action="store_true", help="跳过在线 npm 安装，使用本机依赖")
             sub.add_argument("--node-modules-dir", type=Path, default=None, help="复用的既有 node_modules 目录")
     return parser
 

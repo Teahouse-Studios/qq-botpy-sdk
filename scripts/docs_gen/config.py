@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .models import ApiSectionSpec, CategorySpec, PageSpec, SiteConfig
+from .models import ApiSectionSpec, CategorySpec, PageSpec, SidebarGroupSpec, SiteConfig
 
 DEFAULT_REPO_URL = "https://github.com/Teahouse-Studios/qq-botpy-sdk"
 DEFAULT_BASE = "/qq-botpy-sdk/"
@@ -53,31 +53,83 @@ def default_site_config() -> SiteConfig:
         footer_message="基于 QQ 机器人开放平台的异步 Python SDK 与机器人开发框架，由 Teahouse Studios 社区维护。",
         footer_copyright="MIT License · Teahouse Studios",
         categories=(
-            CategorySpec(key="guide", text="快速入门", icon="rocket_launch"),
-            CategorySpec(key="protocol", text="协议与机制", icon="layers"),
-            CategorySpec(key="modules", text="业务模块", icon="widgets"),
+            CategorySpec(key="getting-started", text="起步", icon="rocket_launch"),
+            CategorySpec(
+                key="messaging",
+                text="消息与媒体",
+                icon="chat",
+                groups=(
+                    SidebarGroupSpec(key="messaging", text="消息与交互"),
+                    SidebarGroupSpec(key="media", text="媒体处理"),
+                ),
+            ),
+            CategorySpec(
+                key="framework",
+                text="框架与能力",
+                icon="widgets",
+                groups=(
+                    SidebarGroupSpec(key="middleware", text="中间件"),
+                    SidebarGroupSpec(key="storage", text="持久化存储"),
+                    SidebarGroupSpec(key="features", text="平台能力"),
+                ),
+            ),
+            CategorySpec(key="production", text="生产部署", icon="shield"),
             CategorySpec(key="api", text="API 参考", icon="code"),
             CategorySpec(key="reference", text="参考与迁移", icon="menu_book"),
         ),
         curated_pages=(
-            PageSpec("docs/getting-started.md", "guide/getting-started.md", "guide"),
-            PageSpec("docs/events.md", "guide/events.md", "guide"),
-            PageSpec("docs/messaging.md", "guide/messaging.md", "guide"),
-            PageSpec("docs/media.md", "guide/media.md", "guide"),
-            PageSpec("docs/middleware-and-storage.md", "protocol/middleware-and-storage.md", "protocol"),
-            PageSpec("docs/transport.md", "protocol/transport.md", "protocol"),
-            PageSpec("docs/rate-limits.md", "protocol/rate-limits.md", "protocol"),
-            PageSpec("docs/error-handling.md", "protocol/error-handling.md", "protocol"),
-            PageSpec("docs/group-management.md", "modules/group-management.md", "modules"),
-            PageSpec("docs/menu-and-panel.md", "modules/menu-and-panel.md", "modules"),
-            PageSpec("docs/guild-and-legacy.md", "modules/guild-and-legacy.md", "modules"),
+            PageSpec("docs/getting-started/installation.md", "getting-started/installation.md", "getting-started"),
+            PageSpec("docs/getting-started/quickstart.md", "getting-started/quickstart.md", "getting-started"),
+            PageSpec("docs/getting-started/configuration.md", "getting-started/configuration.md", "getting-started"),
+            PageSpec(
+                "docs/messaging/receiving-events.md",
+                "messaging/receiving-events.md",
+                "messaging",
+                group="messaging",
+            ),
+            PageSpec(
+                "docs/messaging/sending-messages.md",
+                "messaging/sending-messages.md",
+                "messaging",
+                group="messaging",
+            ),
+            PageSpec("docs/messaging/streaming.md", "messaging/streaming.md", "messaging", group="messaging"),
+            PageSpec("docs/messaging/interactions.md", "messaging/interactions.md", "messaging", group="messaging"),
+            PageSpec("docs/media/rich-media.md", "media/rich-media.md", "messaging", group="media"),
+            PageSpec("docs/media/media-images.md", "media/media-images.md", "messaging", group="media"),
+            PageSpec("docs/media/audio.md", "media/audio.md", "messaging", group="media"),
+            PageSpec("docs/middleware/pipeline.md", "middleware/pipeline.md", "framework", group="middleware"),
+            PageSpec("docs/middleware/commands.md", "middleware/commands.md", "framework", group="middleware"),
+            PageSpec("docs/middleware/builtin.md", "middleware/builtin.md", "framework", group="middleware"),
+            PageSpec("docs/storage/kv-store.md", "storage/kv-store.md", "framework", group="storage"),
+            PageSpec("docs/storage/adapters.md", "storage/adapters.md", "framework", group="storage"),
+            PageSpec(
+                "docs/features/group-management.md",
+                "features/group-management.md",
+                "framework",
+                group="features",
+            ),
+            PageSpec("docs/features/menu.md", "features/menu.md", "framework", group="features"),
+            PageSpec("docs/features/panel.md", "features/panel.md", "framework", group="features"),
+            PageSpec("docs/features/guild.md", "features/guild.md", "framework", group="features"),
+            PageSpec("docs/production/gateway.md", "production/gateway.md", "production"),
+            PageSpec("docs/production/webhook.md", "production/webhook.md", "production"),
+            PageSpec("docs/production/rate-limits.md", "production/rate-limits.md", "production"),
+            PageSpec("docs/production/error-handling.md", "production/error-handling.md", "production"),
+            PageSpec("docs/production/logging.md", "production/logging.md", "production"),
+            PageSpec("docs/production/http-client.md", "production/http-client.md", "production"),
             PageSpec("docs/README.md", "reference/doc-index.md", "reference", title_override="文档索引"),
             PageSpec("MIGRATION.md", "reference/migration.md", "reference", title_override="迁移指南"),
+            PageSpec("docs/reference/event-callbacks.md", "reference/event-callbacks.md", "reference"),
+            PageSpec("docs/reference/extensions.md", "reference/extensions.md", "reference"),
+            PageSpec("docs/reference/local-testing.md", "reference/local-testing.md", "reference"),
             PageSpec("examples/README.md", "reference/examples.md", "reference", title_override="示例目录"),
         ),
         api_sections=(
             ApiSectionSpec("core", "核心客户端与模型", "核心入口、客户端、鉴权、事件对象与日志接口"),
-            ApiSectionSpec("protocol", "协议与传输层", "HTTP 客户端、频率限制、重连策略、媒体上传、流式回复与 Webhook 传输"),
+            ApiSectionSpec(
+                "protocol", "协议与传输层", "HTTP 客户端、频率限制、重连策略、媒体上传、流式回复与 Webhook 传输"
+            ),
             ApiSectionSpec("middleware", "中间件管线", "统一消息中间件抽象、内置策略中间件与命令路由"),
             ApiSectionSpec("storage", "持久化存储", "异步键值存储协议、文件后端与会话历史适配器"),
             ApiSectionSpec("ext", "扩展工具", "定时任务、颜色转换、命令装饰器与 YAML 读取辅助模块"),

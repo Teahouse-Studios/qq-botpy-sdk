@@ -1,6 +1,6 @@
 """基于内存页面模型的独立站内断链与锚点校验器。
 
-该模块仅依赖 ``RenderedPage`` 列表与静态资源路径清单，不读取磁盘文件，也不耦合特定静态站点引擎。
+该模块仅依赖 ``RenderedPage`` 列表与静态资源路径清单，在内存中完成校验并独立于具体静态站点引擎。
 """
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ from collections.abc import Collection, Sequence
 from pathlib import PurePosixPath
 from urllib.parse import unquote
 
-from .markdown import FENCE_PATTERN, INLINE_CODE_SPLIT, LINK_PATTERN, SCHEME_PATTERN
+from .markdown import FENCE_PATTERN, INLINE_CODE_SPLIT, LINK_PATTERN, SCHEME_PATTERN, dest_to_route
 from .models import LinkIssue, RenderedPage
 
 _HREF_PATTERN = re.compile(r'\bhref="([^"]+)"')
@@ -105,7 +105,7 @@ def _check_target(
         return ""
 
     path_part, has_anchor, raw_anchor = target.partition("#")
-    path_part = path_part.split("?", 1)[0]
+    path_part = unquote(path_part.split("?", 1)[0])
     anchor = unquote(raw_anchor).strip().lower() if has_anchor else ""
 
     if not path_part:
@@ -128,8 +128,9 @@ def _check_target(
 
     resolved_rel = _resolve_relative_posix(current_page.dest_rel, path_part)
     if resolved_rel is None:
-        return "相对路径越出站点根目录"
-    candidate_route = _normalize_route(f"/{resolved_rel[:-3]}" if resolved_rel.endswith(".md") else f"/{resolved_rel}")
+        return "相对路径超出站点根目录"
+    raw_candidate = dest_to_route(resolved_rel) if resolved_rel.endswith(".md") else f"/{resolved_rel}"
+    candidate_route = _normalize_route(raw_candidate)
     if candidate_route in headings_by_route:
         if check_anchors and anchor and anchor not in headings_by_route[candidate_route]:
             return f"目标页面 {candidate_route} 中未找到锚点 #{anchor}"

@@ -1,7 +1,7 @@
 """Markdown 纯函数转换模块。
 
 负责路由换算、标题与锚点提取、YAML front matter 注入、站内链接与源码外链重写、
-Vue 模板安全转义与首页组装。该模块不执行磁盘写入，也不耦合特定静态站点引擎配置。
+Vue 模板安全转义与首页组装。所有函数均为纯内存转换，独立于具体静态站点引擎配置。
 """
 
 from __future__ import annotations
@@ -9,9 +9,11 @@ from __future__ import annotations
 import html
 import json
 import re
+import unicodedata
 from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 from .models import ProjectMetadata
 
@@ -23,7 +25,10 @@ _BADGE_LINE_PATTERN = re.compile(r"^\s*\[!\[[^\]]*\]\(https://img\.shields\.io/[
 _RST_DOUBLE_BACKTICK = re.compile(r"``([^`\n]+)``")
 _HEADING_PATTERN = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
 _CUSTOM_ANCHOR_PATTERN = re.compile(r"\s*\{#([A-Za-z0-9_.-]+)\}\s*$")
-_SLUG_SEPARATOR_PATTERN = re.compile(r"[\s._/\\()（）\[\]【】:：,，;；?!？！\"'`~@#$%^&*+=<>|]+")
+_CONTROL_PATTERN = re.compile(r"[\u0000-\u001f]")
+_COMBINING_PATTERN = re.compile(r"[\u0300-\u036f]")
+_SLUG_SEPARATOR_PATTERN = re.compile(r"[\s~`!@#$%^&*()\-_+=[\]{}|\\;:\"'“”‘’<>,.?/【】]+")
+_LEADING_DIGIT_PATTERN = re.compile(r"^(\d)")
 _MD_LINK_TEXT = re.compile(r"\[([^\]]+)\]\([^)]+\)")
 
 
@@ -37,7 +42,7 @@ def dest_to_route(dest_rel: str) -> str:
     if normalized == "index.md":
         return "/"
     if normalized.endswith("/index.md"):
-        return f"/{normalized[:-len('index.md')]}"
+        return f"/{normalized[: -len('index.md')]}"
     if normalized.endswith(".md"):
         return f"/{normalized[:-3]}"
     return f"/{normalized}"
@@ -52,10 +57,14 @@ def slugify_heading(text: str) -> str:
     custom = _CUSTOM_ANCHOR_PATTERN.search(text)
     if custom:
         return custom.group(1).strip()
-    cleaned = _MD_LINK_TEXT.sub(r"\1", text).replace("`", "").strip().lower()
-    slug = _SLUG_SEPARATOR_PATTERN.sub("-", cleaned)
+    cleaned = _MD_LINK_TEXT.sub(r"\1", text).replace("`", "")
+    normalized = unicodedata.normalize("NFKD", cleaned)
+    normalized = _COMBINING_PATTERN.sub("", normalized)
+    normalized = _CONTROL_PATTERN.sub("", normalized)
+    slug = _SLUG_SEPARATOR_PATTERN.sub("-", normalized)
     slug = re.sub(r"-{2,}", "-", slug).strip("-")
-    return slug
+    slug = _LEADING_DIGIT_PATTERN.sub(r"_\1", slug)
+    return slug.lower()
 
 
 def extract_headings(markdown_text: str) -> frozenset[str]:
@@ -122,7 +131,8 @@ def extract_heading_and_description(markdown_text: str, fallback_title: str) -> 
         if in_fence:
             continue
         if stripped.startswith("# ") and title == fallback_title:
-            title = stripped[2:].strip().strip("`")
+            raw_title = _CUSTOM_ANCHOR_PATTERN.sub("", stripped[2:])
+            title = _MD_LINK_TEXT.sub(r"\1", raw_title).replace("`", "").strip()
             continue
         if (
             not description
@@ -274,7 +284,9 @@ def _rewrite_single_link(
         return match.group(0)
     path_part, hash_mark, anchor = target.partition("#")
     path_part, query_mark, query = path_part.partition("?")
-    resolved = (source_path.parent / path_part).resolve()
+    if not path_part:
+        return match.group(0)
+    resolved = (source_path.parent / unquote(path_part)).resolve()
     suffix = f"{query_mark}{query}" if query_mark else ""
     suffix += f"{hash_mark}{anchor}" if hash_mark else ""
 
@@ -341,7 +353,7 @@ def build_home_markdown(
 
     remaining_body = "\n".join(lines[body_start:]).strip()
     action_specs = (
-        ("/guide/getting-started", "filled", "rocket_launch", "快速开始"),
+        ("/getting-started/quickstart", "filled", "rocket_launch", "快速开始"),
         ("/api/", "outlined", "code", "API 参考"),
         ("/reference/migration", "text", "menu_book", "迁移指南"),
     )
@@ -359,6 +371,50 @@ def build_home_markdown(
             ]
         )
 
+    path_specs = (
+        (
+            "/getting-started/installation",
+            "rocket_launch",
+            "起步",
+            "完成环境准备、最小安装，并运行第一个可回复消息的机器人。",
+        ),
+        (
+            "/messaging/receiving-events",
+            "chat",
+            "消息与媒体",
+            "接收单聊、群聊与频道消息，发送文本、流式回复与富媒体。",
+        ),
+        (
+            "/middleware/pipeline",
+            "widgets",
+            "框架与能力",
+            "组合中间件管线、命令路由、持久化存储与群管理能力。",
+        ),
+        (
+            "/production/gateway",
+            "shield",
+            "生产部署",
+            "配置网关重连、Webhook、频率限制、异常处理与日志。",
+        ),
+    )
+    card_lines: list[str] = []
+    for route, icon, card_title, card_desc in path_specs:
+        if available_routes is not None and route not in available_routes:
+            continue
+        href = f"{base}{route.lstrip('/')}"
+        card_heading = (
+            f'    <m3e-heading m3e-toc-ignore slot="header" variant="title" size="medium">{card_title}</m3e-heading>'
+        )
+        card_lines.extend(
+            [
+                f'  <m3e-card variant="outlined" actionable href="{href}">',
+                f'    <m3e-icon slot="header" name="{icon}"></m3e-icon>',
+                card_heading,
+                f'    <div slot="content">{card_desc}</div>',
+                "  </m3e-card>",
+            ]
+        )
+
     py_req = html.escape(metadata.requires_python)
     hero_lines = [f"# {metadata.name}", "", lead, ""]
     if action_lines:
@@ -372,7 +428,7 @@ def build_home_markdown(
         )
     hero_lines.extend(
         [
-            '<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 28px;">',
+            '<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 24px;">',
             f'  <m3e-chip><m3e-icon slot="icon" name="sell"></m3e-icon>v{html.escape(metadata.version)}</m3e-chip>',
             f'  <m3e-chip><m3e-icon slot="icon" name="check"></m3e-icon>Python {py_req}</m3e-chip>',
             f'  <m3e-chip><m3e-icon slot="icon" name="article"></m3e-icon>{page_count} 篇文档</m3e-chip>',
@@ -381,6 +437,12 @@ def build_home_markdown(
             "",
         ]
     )
+    if card_lines:
+        card_grid_open = (
+            '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));'
+            'gap:16px;margin:0 0 32px;">'
+        )
+        hero_lines.extend([card_grid_open, *card_lines, "</div>", ""])
     hero_block = "\n".join(hero_lines)
     content = f"{hero_block}\n{remaining_body}\n" if remaining_body else f"{hero_block}\n"
     full_markdown = ensure_frontmatter(content, title=metadata.name, description=lead, extra={"toc": False})

@@ -1,6 +1,6 @@
 """文档生成管线共享的数据模型与异常定义。
 
-该模块不包含文件读写、解析算法或静态站点适配逻辑，供上下游所有模块作为单向依赖底座复用。
+该模块仅定义跨层共享的数据模型与异常类型，作为上下游模块的单向基础依赖。
 """
 
 from __future__ import annotations
@@ -40,17 +40,35 @@ class ProjectMetadata:
 
 
 @dataclass(frozen=True)
+class SidebarGroupSpec:
+    """侧边栏分类内的嵌套子分组声明。
+
+    :param key: 子分组唯一标识。
+    :param text: 子分组展示名称。
+    :param collapsed: 是否默认折叠，为 ``False`` 时默认展开。
+    """
+
+    key: str
+    text: str
+    collapsed: bool = False
+
+
+@dataclass(frozen=True)
 class CategorySpec:
     """侧边栏顶层分类声明。
 
     :param key: 分类唯一标识。
     :param text: 分类展示名称。
     :param icon: Material 图标名称。
+    :param groups: 分类内可选的嵌套子分组声明列表。
+    :param collapsed: 分类在移动端抽屉中是否默认折叠。
     """
 
     key: str
     text: str
     icon: str
+    groups: tuple[SidebarGroupSpec, ...] = ()
+    collapsed: bool = False
 
 
 @dataclass(frozen=True)
@@ -61,12 +79,14 @@ class PageSpec:
     :param dest_rel: 相对于站点源码根目录的目标路径。
     :param category: 所属侧边栏分类标识。
     :param title_override: 覆盖默认一级标题时使用的名称。
+    :param group: 所属侧边栏子分组标识，为空时直接列在顶层分类下。
     """
 
     source_rel: str
     dest_rel: str
     category: str
     title_override: str = ""
+    group: str = ""
 
 
 @dataclass(frozen=True)
@@ -92,13 +112,13 @@ class SiteConfig:
     :param lang: 站点默认语言标签。
     :param default_base: 默认基础路径。
     :param repository_url: 默认仓库地址。
-    :param seed_color: 主题默认配色种子值。
+    :param seed_color: 默认主题色（十六进制色值）。
     :param footer_message: 页脚简介文案。
     :param footer_copyright: 页脚版权文案。
     :param categories: 侧边栏分类定义列表。
     :param curated_pages: 明确归类的页面映射列表。
     :param api_sections: 公开 API 分节定义列表。
-    :param excluded_doc_filenames: 显式排除的文档文件名集合。
+    :param excluded_doc_filenames: 明确排除的文档文件名集合。
     :param allowed_image_suffixes: 允许随文档发布的图片扩展名集合。
     :param extra_docs_category: 未单独归类的正式 Markdown 文档默认归入的分类标识。
     """
@@ -147,7 +167,7 @@ class AssetFile:
 
 @dataclass(frozen=True)
 class SourceCollection:
-    """文档源收集阶段产出的结构化集合。
+    """文档源收集阶段生成的结构化集合。
 
     :param readme_path: 仓库根目录 ``README.md`` 绝对路径，缺失时为 ``None``。
     :param readme_text: ``README.md`` 文本内容。
@@ -238,6 +258,7 @@ class RenderedPage:
     :param category: 所属分类标识，首页为空字符串。
     :param content: 最终 Markdown 文本。
     :param headings: 页面内已提取的标题锚点集合。
+    :param group: 所属侧边栏子分组标识，无分组时为空字符串。
     """
 
     dest_rel: str
@@ -247,6 +268,7 @@ class RenderedPage:
     category: str
     content: str
     headings: frozenset[str]
+    group: str = ""
 
 
 @dataclass(frozen=True)
@@ -291,7 +313,7 @@ class ThemeSpec:
 
 @dataclass(frozen=True)
 class SiteBundle:
-    """与静态站点引擎无关的完整内存站点集合。
+    """独立于静态站点引擎的完整内存站点集合。
 
     :param metadata: 项目元数据。
     :param base: 规范化后的站点基础路径。

@@ -1,6 +1,6 @@
 """文档生成流程编排模块。
 
-串联元数据解析、文档源收集、静态 API 提取与渲染、Markdown 转换、独立断链校验，
+按顺序编排元数据解析、文档源收集、静态 API 提取与渲染、Markdown 转换、独立断链校验，
 最后交由站点适配层写出目标源码目录。
 """
 
@@ -33,7 +33,7 @@ def assemble_site(
     site_config: SiteConfig | None = None,
     check_anchors: bool = True,
 ) -> SiteBundle:
-    """在内存中完成站点组装、链接重写与断链校验，产出引擎无关的 ``SiteBundle``。
+    """在内存中完成站点组装、链接重写与断链校验，生成独立于静态站点引擎的 ``SiteBundle``。
 
     :param repo_root: 仓库根目录。
     :param base: 站点基础路径，省略时采用配置默认值。
@@ -83,9 +83,13 @@ def assemble_site(
             category=document.spec.category,
             content=content,
             headings=extract_headings(content),
+            group=document.spec.group,
         )
         rendered_pages.append(page)
-        nav_by_category.setdefault(page.category, []).append({"text": page.title, "link": page.route})
+        nav_entry: dict[str, str] = {"text": page.title, "link": page.route}
+        if page.group:
+            nav_entry["group"] = page.group
+        nav_by_category.setdefault(page.category, []).append(nav_entry)
 
     api_pages = render_api_pages(metadata, api_modules, active_config)
     for page in api_pages:

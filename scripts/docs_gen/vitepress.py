@@ -16,7 +16,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from .config import DEFAULT_NODE_MAJOR
-from .models import DocsGenerationError, ProjectMetadata, SiteBundle, SiteConfig, ThemeSpec
+from .models import CategorySpec, DocsGenerationError, ProjectMetadata, SiteBundle, SiteConfig, ThemeSpec
 
 THEME_MANIFEST_NAME = "docs-theme.json"
 _NODE_MAJOR_PATTERN = re.compile(r"(\d+)")
@@ -51,7 +51,7 @@ def load_theme_spec(theme_root: Path) -> ThemeSpec:
     raw_theme_dir = str(manifest.get("theme_dir") or "docs/.vitepress/theme")
     theme_dir = (resolved_root / raw_theme_dir).resolve()
     if theme_dir != resolved_root and not theme_dir.is_relative_to(resolved_root):
-        raise DocsGenerationError(f"主题目录越出主题根目录：{theme_dir}")
+        raise DocsGenerationError(f"主题目录超出主题根目录：{theme_dir}")
     if not theme_dir.is_dir():
         raise DocsGenerationError(f"主题源码目录不存在：{theme_dir}")
 
@@ -80,7 +80,7 @@ def build_sidebar_items(
     site_config: SiteConfig,
     nav_by_category: Mapping[str, Sequence[Mapping[str, str]]],
 ) -> list[dict[str, object]]:
-    """根据声明式分类配置组装 Akari 主题侧边栏导航树。
+    """根据声明式分类与子分组配置组装 Akari 主题侧边栏导航树。
 
     :param site_config: 站点配置。
     :param nav_by_category: 按分类聚合的页面导航条目。
@@ -91,12 +91,15 @@ def build_sidebar_items(
         entries = list(nav_by_category.get(category.key, ()))
         if not entries:
             continue
+        children = _build_category_items(category, entries)
+        if not children:
+            continue
         sidebar.append(
             {
                 "text": category.text,
                 "icon": category.icon,
-                "collapsed": False,
-                "items": entries,
+                "collapsed": category.collapsed,
+                "items": children,
             }
         )
     return sidebar
@@ -113,8 +116,12 @@ def build_footer_links(
     :return: 页脚分组链接列表。
     """
     groups: list[dict[str, object]] = []
-    for key, title in (("guide", "快速入门"), ("protocol", "协议与机制"), ("reference", "参考与迁移")):
-        items = list(nav_by_category.get(key, ()))[:5]
+    for key, title in (
+        ("getting-started", "起步"),
+        ("production", "生产部署"),
+        ("reference", "参考与迁移"),
+    ):
+        items = [{"text": entry["text"], "link": entry["link"]} for entry in nav_by_category.get(key, ())][:5]
         if items:
             groups.append({"title": title, "items": items})
     groups.append(
@@ -144,11 +151,13 @@ def render_vitepress_config(
     """
     metadata = bundle.metadata
     sidebar_items = build_sidebar_items(site_config, bundle.nav_by_category)
-    nav_items = [
-        {"text": item["text"], "link": item["items"][0]["link"]}
-        for item in sidebar_items
-        if isinstance(item.get("items"), list) and item["items"]
-    ]
+    nav_items: list[dict[str, object]] = []
+    for item in sidebar_items:
+        if not isinstance(item.get("items"), list) or not item["items"]:
+            continue
+        first_link = _find_first_link(item)
+        if first_link:
+            nav_items.append({"text": item["text"], "link": first_link})
     theme_key = str(theme.config.get("theme_config_key") or "akari")
     search_config = theme.config.get("search")
     if not isinstance(search_config, Mapping):
@@ -250,13 +259,7 @@ def render_vitepress_config(
             "  },"
         )
     else:
-        parts.append(
-            "  markdown: {\n"
-            "    config: (md) => {\n"
-            f"{rule}\n"
-            "    },\n"
-            "  },"
-        )
+        parts.append(f"  markdown: {{\n    config: (md) => {{\n{rule}\n    }},\n  }},")
 
     if vite_export or postcss_export:
         vite_lines = ["  vite: {"]
@@ -329,6 +332,53 @@ def write_vitepress_site(
     shutil.copytree(theme.theme_dir, vp_dir / "theme", dirs_exist_ok=True)
     config_text = render_vitepress_config(bundle, theme, site_config)
     (vp_dir / "config.mts").write_text(config_text, encoding="utf-8")
+
+
+def _build_category_items(
+    category: CategorySpec,
+    entries: Sequence[Mapping[str, str]],
+) -> list[dict[str, object]]:
+    if not category.groups:
+        return [{"text": entry["text"], "link": entry["link"]} for entry in entries]
+
+    grouped: dict[str, list[dict[str, str]]] = {group.key: [] for group in category.groups}
+    ungrouped: list[dict[str, str]] = []
+    for entry in entries:
+        leaf = {"text": entry["text"], "link": entry["link"]}
+        group_key = entry.get("group", "")
+        if group_key and group_key in grouped:
+            grouped[group_key].append(leaf)
+        else:
+            ungrouped.append(leaf)
+
+    children: list[dict[str, object]] = []
+    for group in category.groups:
+        group_items = grouped[group.key]
+        if not group_items:
+            continue
+        children.append(
+            {
+                "text": group.text,
+                "collapsed": group.collapsed,
+                "items": group_items,
+            }
+        )
+    children.extend(ungrouped)
+    return children
+
+
+def _find_first_link(item: Mapping[str, object]) -> str:
+    direct = item.get("link")
+    if isinstance(direct, str) and direct:
+        return direct
+    children = item.get("items")
+    if isinstance(children, Sequence) and not isinstance(children, (str, bytes)):
+        for child in children:
+            if isinstance(child, Mapping):
+                found = _find_first_link(child)
+                if found:
+                    return found
+    return ""
 
 
 def _collect_theme_import(theme: ThemeSpec, kind: str, imports: list[str]) -> str:

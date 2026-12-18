@@ -60,7 +60,7 @@ def ensure_toolchain(
 
     :param work_dir: 文档构建工作目录。
     :param theme: 解析后的主题规格。
-    :param offline: 设为 ``True`` 时跳过在线 ``npm`` 安装，要求本地已存在依赖。
+    :param offline: 设为 ``True`` 时跳过在线 ``npm`` 安装，要求本机已存在依赖。
     :param node_modules_dir: 可选的既有 ``node_modules`` 目录路径，用于离线复用依赖。
     :param runner: 可选子进程执行器，便于测试注入。
     :return: VitePress 可执行入口脚本路径。
@@ -69,9 +69,6 @@ def ensure_toolchain(
     resolved_work = Path(work_dir).expanduser().resolve()
     resolved_work.mkdir(parents=True, exist_ok=True)
     check_node_version(theme.node_major, runner=runner)
-
-    if node_modules_dir is not None:
-        return _link_existing_node_modules(resolved_work, Path(node_modules_dir))
 
     lock_src = theme.root / "package-lock.json"
     pkg_src = theme.root / "package.json"
@@ -91,6 +88,9 @@ def ensure_toolchain(
         pkg_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         digest = _sha256_files((pkg_path,))
 
+    if node_modules_dir is not None:
+        return _link_existing_node_modules(resolved_work, Path(node_modules_dir))
+
     vp_bin = resolved_work / VITEPRESS_BIN_RELATIVE
     stamp_path = resolved_work / TOOLCHAIN_STAMP_NAME
     if vp_bin.is_file() and _read_stamp(stamp_path) == digest:
@@ -98,6 +98,9 @@ def ensure_toolchain(
     if offline:
         if vp_bin.is_file():
             return vp_bin
+        theme_modules = theme.root / "node_modules"
+        if (theme_modules / "vitepress" / "bin" / "vitepress.js").is_file():
+            return _link_existing_node_modules(resolved_work, theme_modules)
         raise DocsGenerationError(f"离线模式下缺少 VitePress 依赖：{vp_bin}")
 
     npm_cmd = _npm_command("ci" if use_ci else "install", "--no-audit", "--no-fund")
