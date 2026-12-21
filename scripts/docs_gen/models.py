@@ -118,7 +118,7 @@ class SiteConfig:
     :param categories: 侧边栏分类定义列表。
     :param curated_pages: 明确归类的页面映射列表。
     :param api_sections: 公开 API 领域分组定义列表。
-    :param excluded_doc_filenames: 明确排除的文档文件名集合。
+    :param excluded_doc_filenames: 明确排除的文档文件名或相对路径集合。
     :param allowed_image_suffixes: 允许随文档发布的图片扩展名集合。
     :param extra_docs_category: 未单独归类的正式 Markdown 文档默认归入的分类标识。
     """

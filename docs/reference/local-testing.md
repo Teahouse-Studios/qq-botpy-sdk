@@ -92,4 +92,4 @@ python3 scripts/docs_generator.py generate --base /qq-botpy-sdk/
 
 - [安装指南](../getting-started/installation.md)
 - [迁移指南](../../MIGRATION.md)
-- [文档索引](../README.md)
+- [示例目录](../../examples/README.md)

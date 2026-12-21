@@ -203,6 +203,8 @@ def render_vitepress_config(
             "links": build_footer_links(bundle.nav_by_category, metadata),
         },
     }
+    if metadata.dependencies:
+        akari_config["dependencies"] = {metadata.name: list(metadata.dependencies)}
 
     payload: dict[str, object] = {
         "title": metadata.name,

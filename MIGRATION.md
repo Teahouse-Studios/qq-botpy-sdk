@@ -60,7 +60,7 @@
 
 - **经典 `.reply()` 委托**：绑定客户端的 `Message`、`DirectMessage`、`GroupMessage`、`C2CMessage` 调用 `.reply()` 时，会委托至 `Client.send()`。该流程统一复用 `ReplyLimiter`、`MessageSendPolicy`、`msg_seq` 递增、`on_message_sent` 回调。
 - **长文本切分**：`Client.send_text()` 超过 5000 个字符时自动切分。单段返回单个响应，多段返回响应列表。
-- **Markdown 开关**：仅在机器人具备原生 Markdown 权限时启用 `Client(markdown_support=True)`。
+- **Markdown 开关**：启用 `Client(markdown_support=True)` 后，`send_text()` 默认以原生 Markdown 格式发送。原生 Markdown 无需申请权限即可使用。
 - **被动回复上限**：单聊（C2C）、群聊被动回复有效期均为 60 分钟。单聊每条 `msg_id` 默认最多回复 4 次，群聊默认 5 次（开发者为群主或管理员时可配置 `ReplyLimiter(group_limit=50)`）。
 - **超过上限自动回退**：群消息 `msg_id` 在群聊、单聊回复中共用群聊上限。超过上限或过期后自动转为主动消息发送，参见[发送消息](docs/messaging/sending-messages.md)。
 - **发送失败处置**：`Client.send()` 通过 `MessageSendPolicy` 自动处理被动上下文失效回退和可重试错误退避，遇到 `40054005` 时会更换 `msg_seq` 重发。总时长上限为 60 秒，超时抛出 `MessageSendTimeoutError`。
@@ -92,6 +92,6 @@
 
 ## 相关
 
-- [文档索引](docs/README.md)
+- [安装](docs/getting-started/installation.md)
 - [客户端配置](docs/getting-started/configuration.md)
 - [经典事件回调速查](docs/reference/event-callbacks.md)

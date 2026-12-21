@@ -68,7 +68,9 @@ await client.send_text(c2c_target, "你好。")
 
 ## 发送 Markdown
 
-发送原生 Markdown 内容时调用 `send_markdown()`，需要附带内联按钮时可传入 `keyboard`（声明方式参见[按钮交互](interactions.md)）。示例：
+发送原生 Markdown 内容时调用 `send_markdown()`，需要附带内联按钮时可传入 `keyboard`（声明方式参见[按钮交互](interactions.md)）。 <DocHint label="权限说明" kind="tip" text="原生 Markdown 无需申请权限即可直接使用。" />
+
+示例：
 
 ```python
 await client.send_markdown(

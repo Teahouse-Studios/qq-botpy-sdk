@@ -16,11 +16,12 @@ from .link_checker import validate_pages
 from .markdown import (
     dest_to_route,
     ensure_frontmatter,
+    expand_template_variables,
     extract_heading_and_description,
     extract_headings,
     rewrite_markdown_links,
 )
-from .metadata import load_project_metadata
+from .metadata import build_template_variables, load_project_metadata
 from .models import DocsGenerationError, GenerationSummary, RenderedPage, SiteBundle, SiteConfig
 from .sources import collect_sources
 from .vitepress import load_theme_spec, write_vitepress_site
@@ -49,6 +50,7 @@ def assemble_site(
     normalized_base = normalize_base(base if base is not None else active_config.default_base)
 
     metadata = load_project_metadata(resolved_repo)
+    template_variables = build_template_variables(metadata)
     collected = collect_sources(resolved_repo, active_config)
     api_modules = extract_api_modules(resolved_repo, active_config)
 
@@ -63,8 +65,9 @@ def assemble_site(
     guide_pages: list[RenderedPage] = []
 
     for document in collected.documents:
+        expanded = expand_template_variables(document.raw_text, template_variables)
         rewritten = rewrite_markdown_links(
-            document.raw_text,
+            expanded,
             document.source_path,
             resolved_repo,
             route_by_source,

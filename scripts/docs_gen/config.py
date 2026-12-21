@@ -13,7 +13,7 @@ DEFAULT_WORK_RELATIVE = Path("docs") / "_build"
 DEFAULT_SEED_COLOR = "#2563EB"
 DEFAULT_NODE_MAJOR = 22
 
-EXCLUDED_DOC_FILENAMES = frozenset({"architecture-audit.md"})
+EXCLUDED_DOC_FILENAMES = frozenset({"architecture-audit.md", "docs/README.md"})
 ALLOWED_IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".avif"})
 
 LOGO_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="qq-botpy-sdk">
@@ -135,7 +135,6 @@ def default_site_config() -> SiteConfig:
             PageSpec("docs/production/error-handling.md", "production/error-handling.md", "production"),
             PageSpec("docs/production/logging.md", "production/logging.md", "production"),
             PageSpec("docs/production/http-client.md", "production/http-client.md", "production"),
-            PageSpec("docs/README.md", "reference/doc-index.md", "reference", title_override="文档索引"),
             PageSpec("MIGRATION.md", "reference/migration.md", "reference", title_override="迁移指南"),
             PageSpec("docs/reference/event-callbacks.md", "reference/event-callbacks.md", "reference"),
             PageSpec("docs/reference/extensions.md", "reference/extensions.md", "reference"),

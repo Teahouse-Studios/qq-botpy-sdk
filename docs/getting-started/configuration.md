@@ -20,7 +20,7 @@ client = botpy.Client(
 
 - `intents`（必填）：用于声明需要订阅的开放平台事件集合，全部标志位参见[接收消息](../messaging/receiving-events.md)。
 - `timeout`（默认 `5`）：单个 HTTP 请求的超时时间，单位为秒。 <DocHint label="默认机制" kind="detail" text="出站频率限制、TLS 证书校验与静默日志初始化均默认启用。" />
-- `markdown_support`（默认 `False`）：设为 `True` 时，`send_text()` 默认以原生 Markdown 格式发送。 <DocHint label="权限要求" kind="limit" text="仅在机器人具备原生 Markdown 权限时启用该选项。" />
+- `markdown_support`（默认 `False`）：设为 `True` 时，`send_text()` 默认以原生 Markdown 格式发送。 <DocHint label="权限说明" kind="tip" text="原生 Markdown 无需申请权限即可使用，按需启用 `markdown_support=True` 切换 `send_text()` 默认发送格式。" />
 
 ## 分组配置
 

@@ -1,6 +1,6 @@
 [project]
 name = "qq-botpy-sdk"
-version = "2.4.1"
+version = "3.0.0"
 description = "Community-maintained async Python SDK for the QQ Bot Open Platform"
 authors = [{ name = "Teahouse Studios" }]
 readme = "README.md"
@@ -40,6 +40,7 @@ all = [
 
 [project.urls]
 Homepage = "https://github.com/Teahouse-Studios/qq-botpy-sdk"
+Documentation = "https://teahouse-studios.github.io/qq-botpy-sdk/"
 Repository = "https://github.com/Teahouse-Studios/qq-botpy-sdk"
 Issues = "https://github.com/Teahouse-Studios/qq-botpy-sdk/issues"
 

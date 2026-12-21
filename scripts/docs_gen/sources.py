@@ -43,9 +43,13 @@ def discover_pages(repo_root: Path, site_config: SiteConfig) -> list[PageSpec]:
             if any(part.startswith(("_", ".")) for part in rel_to_docs.parts):
                 continue
             rel_docs_posix = rel_to_docs.as_posix()
-            if entry.name in site_config.excluded_doc_filenames or rel_docs_posix in site_config.excluded_doc_filenames:
-                continue
             rel = entry.relative_to(resolved_root).as_posix()
+            if (
+                entry.name in site_config.excluded_doc_filenames
+                or rel_docs_posix in site_config.excluded_doc_filenames
+                or rel in site_config.excluded_doc_filenames
+            ):
+                continue
             if rel in seen_sources:
                 continue
             if dest_prefix and rel_to_docs.parts[0] != dest_prefix:

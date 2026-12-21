@@ -3,7 +3,6 @@
 
 ``upload_media()`` 返回的 ``file_info`` 仅能用于 ``msg_type=7`` 的富媒体消息。
 Markdown 图片需要提供 URL，因此此处调用 ``upload_media_url()`` 获取 ``raw_url``。
-平台并非对所有机器人开放 Markdown 权限，未开放时发送会返回权限错误。
 """
 import os
 

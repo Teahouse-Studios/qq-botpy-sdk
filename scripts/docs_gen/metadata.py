@@ -14,6 +14,9 @@ try:
 except ModuleNotFoundError:  # pragma: no cover - Python 3.10 兼容分支。
     tomllib = None  # type: ignore[assignment]
 
+_PYTHON_MIN_PATTERN = re.compile(r"(?:>=|==|~=)\s*(\d+(?:\.\d+)+)")
+_ANY_VERSION_PATTERN = re.compile(r"(\d+(?:\.\d+)+)")
+
 
 def load_project_metadata(repo_root: Path) -> ProjectMetadata:
     """从仓库根目录的 ``pyproject.toml`` 提取项目元数据。
@@ -89,3 +92,26 @@ def _parse_pyproject_fallback(text: str) -> ProjectMetadata:
         issues_url=issues_url,
         optional_dependencies=optional_dependencies,
     )
+
+
+def build_template_variables(metadata: ProjectMetadata) -> dict[str, str]:
+    """根据项目元数据构造构建阶段可展开的 Markdown 模板变量映射。
+
+    :param metadata: 从 ``pyproject.toml`` 读取的项目元数据。
+    :return: 变量名称至字符串取值的映射字典。
+    """
+    return {
+        "sdk.name": metadata.name,
+        "sdk.version": metadata.version,
+        "sdk.version_tag": f"v{metadata.version}",
+        "sdk.requires_python": metadata.requires_python,
+        "sdk.python_min": _extract_python_min_version(metadata.requires_python),
+        "sdk.repository_url": metadata.repository_url,
+        "sdk.issues_url": metadata.issues_url,
+        "sdk.pypi_url": f"https://pypi.org/project/{metadata.name}/",
+    }
+
+
+def _extract_python_min_version(requires_python: str) -> str:
+    match = _PYTHON_MIN_PATTERN.search(requires_python) or _ANY_VERSION_PATTERN.search(requires_python)
+    return match.group(1) if match else requires_python

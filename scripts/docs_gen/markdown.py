@@ -1,6 +1,6 @@
 """Markdown 纯函数转换模块。
 
-负责路由换算、标题与锚点提取、YAML front matter 注入、站内链接与源码外链重写、
+负责路由换算、标题与锚点提取、YAML front matter 注入、模板变量展开、站内链接与源码外链重写、
 docstring 规范化以及 Vue 模板安全转义。所有函数均为纯内存转换，独立于具体静态站点引擎配置。
 """
 
@@ -51,6 +51,7 @@ _COMBINING_PATTERN = re.compile(r"[\u0300-\u036f]")
 _SLUG_SEPARATOR_PATTERN = re.compile(r"[\s~`!@#$%^&*()\-_+=[\]{}|\\;:\"'“”‘’<>,.?/【】]+")
 _LEADING_DIGIT_PATTERN = re.compile(r"^(\d)")
 _MD_LINK_TEXT = re.compile(r"\[([^\]]+)\]\([^)]+\)")
+_TEMPLATE_VAR_PATTERN = re.compile(r"\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}")
 _CJK_PUNCT = frozenset("，。、；：！？（）【】《》“”‘’")
 
 
@@ -287,6 +288,59 @@ def _find_dochint_close(text: str, start: int) -> int:
             return close_match.end()
         pos += 1
     return -1
+
+
+def expand_template_variables(text: str, variables: Mapping[str, str]) -> str:
+    """在构建阶段展开 Markdown 正文与组件属性中的 ``{{key}}`` 模板变量。
+
+    跳过 Markdown 代码块、行内反引号与 HTML 注释，未在 ``variables`` 中声明的变量保持原样。
+
+    :param text: 原始 Markdown 文本。
+    :param variables: 变量名称至替换文本的映射。
+    :return: 展开模板变量后的 Markdown 文本。
+    """
+    if not variables or "{{" not in text:
+        return text
+
+    def _expand_chunk(chunk: str) -> str:
+        parts: list[str] = []
+        cursor = 0
+        length = len(chunk)
+        while cursor < length:
+            if chunk.startswith("<!--", cursor):
+                end = chunk.find("-->", cursor + 4)
+                end = length if end < 0 else end + 3
+                parts.append(chunk[cursor:end])
+                cursor = end
+                continue
+            if chunk[cursor] == "`":
+                code_end = _scan_inline_code_end(chunk, cursor)
+                if code_end >= 0:
+                    parts.append(chunk[cursor:code_end])
+                    cursor = code_end
+                    continue
+                tick_end = cursor
+                while tick_end < length and chunk[tick_end] == "`":
+                    tick_end += 1
+                parts.append(chunk[cursor:tick_end])
+                cursor = tick_end
+                continue
+            if chunk.startswith("{{", cursor):
+                match = _TEMPLATE_VAR_PATTERN.match(chunk, cursor)
+                if match is not None:
+                    value = variables.get(match.group(1))
+                    if value is not None:
+                        parts.append(value)
+                        cursor = match.end()
+                        continue
+            parts.append(chunk[cursor])
+            cursor += 1
+        return "".join(parts)
+
+    output: list[str] = []
+    for is_fenced, chunk, _lineno in _split_fenced_chunks(text):
+        output.append(chunk if is_fenced else _expand_chunk(chunk))
+    return "".join(output)
 
 
 def strip_doc_hints(text: str) -> str:

@@ -4,7 +4,7 @@
 
 ## 安装稳定版本
 
-运行环境需要 Python 3.10 及以上版本，PyPI 包名为 `qq-botpy-sdk`，Python 导入包名为 `botpy`。 <DocHint label="核心依赖" kind="detail" text="最小安装仅包含 `httpx` 与 `httpx-ws`，无需提前安装其他扩展。\n从上游 `qq-botpy` 迁移前请先卸载旧包，核对清单参见[迁移指南](../../MIGRATION.md)。" /> <DocHint label="前置条件" kind="tip" text="启动机器人前需要在 QQ 机器人开放平台获取 AppID 与 AppSecret。\n使用 WebSocket 模式时，运行环境需要能够访问开放平台服务地址。" />
+当前版本为 {{sdk.version_tag}}，运行环境需要 Python {{sdk.python_min}} 及以上版本。PyPI 包名为 `qq-botpy-sdk`，Python 导入包名为 `botpy`。 <DocHint label="核心依赖" kind="detail" text="最小安装仅包含 `httpx` 与 `httpx-ws`，Python 版本要求为 {{sdk.requires_python}}，无需提前安装其他扩展。\n从上游 `qq-botpy` 迁移前请先卸载旧包，核对清单参见[迁移指南](../../MIGRATION.md)。" /> <DocHint label="前置条件" kind="tip" text="启动机器人前需要在 QQ 机器人开放平台获取 AppID 与 AppSecret。\n使用 WebSocket 模式时，运行环境需要能够访问开放平台服务地址。" />
 
 使用 `pip` 安装稳定版本：
 

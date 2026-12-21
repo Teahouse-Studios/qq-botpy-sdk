@@ -667,7 +667,7 @@ class Client:
         *,
         suggest_prompt: Optional[Sequence[Union[str, Mapping[str, Any]]]] = None,
     ):
-        """发送文本消息，超过 5000 个字符时自动分段，启用 Markdown 权限时以 Markdown 形式发送。
+        """发送文本消息，超过 5000 个字符时自动分段，启用 ``markdown_support`` 时以 Markdown 格式发送。
 
         多段发送时，``suggest_prompt`` 仅附带在最后一段消息上。
         """

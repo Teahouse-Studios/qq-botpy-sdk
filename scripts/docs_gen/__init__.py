@@ -43,6 +43,7 @@ from .markdown import (
     dest_to_route,
     ensure_frontmatter,
     escape_vue_prose,
+    expand_template_variables,
     extract_heading_and_description,
     extract_headings,
     extract_markdown_links,
@@ -53,7 +54,7 @@ from .markdown import (
     slugify_heading,
     strip_doc_hints,
 )
-from .metadata import load_project_metadata
+from .metadata import build_template_variables, load_project_metadata
 from .models import (
     ApiAttribute,
     ApiClass,
@@ -125,6 +126,7 @@ __all__ = [
     "build_parser",
     "build_sidebar_items",
     "build_site",
+    "build_template_variables",
     "check_node_version",
     "clean_docstring_body",
     "clean_docstring_inline",
@@ -140,6 +142,7 @@ __all__ = [
     "ensure_frontmatter",
     "ensure_toolchain",
     "escape_vue_prose",
+    "expand_template_variables",
     "extract_api_module",
     "extract_api_modules",
     "extract_heading_and_description",

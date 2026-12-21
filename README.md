@@ -5,6 +5,7 @@
 [![Python](https://img.shields.io/badge/Python-3.10%2B-blue)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green)](LICENSE)
 [![PyPI](https://img.shields.io/pypi/v/qq-botpy-sdk)](https://pypi.org/project/qq-botpy-sdk/)
+[![Docs](https://img.shields.io/badge/Docs-GitHub%20Pages-2563EB)](https://teahouse-studios.github.io/qq-botpy-sdk/)
 [![Repository](https://img.shields.io/badge/GitHub-Teahouse--Studios%2Fqq--botpy--sdk-181717?logo=github)](https://github.com/Teahouse-Studios/qq-botpy-sdk)
 
 ## 安装
@@ -16,8 +17,6 @@
 ```bash
 pip install --upgrade qq-botpy-sdk
 ```
-
-其他安装方式参见[安装](docs/getting-started/installation.md)。
 
 ## 快速开始
 
@@ -40,17 +39,9 @@ client.run(
 )
 ```
 
-完整的启动步骤参见[快速开始](docs/getting-started/quickstart.md)。
+## 文档
 
-## 文档导航
-
-完整目录参见[文档索引](docs/README.md)。常用文档按主题分类如下：
-
-- **起步**：[安装](docs/getting-started/installation.md)、[快速开始](docs/getting-started/quickstart.md)、[客户端配置](docs/getting-started/configuration.md)
-- **消息收发**：[接收消息](docs/messaging/receiving-events.md)、[发送消息](docs/messaging/sending-messages.md)、[单聊流式回复](docs/messaging/streaming.md)、[按钮交互](docs/messaging/interactions.md)、[发送富媒体](docs/media/rich-media.md)
-- **功能扩展**：[中间件管线](docs/middleware/pipeline.md)、[斜杠命令路由](docs/middleware/commands.md)、[键值存储](docs/storage/kv-store.md)、[群管理](docs/features/group-management.md)
-- **生产部署**：[WebSocket 网关](docs/production/gateway.md)、[Webhook 部署](docs/production/webhook.md)、[频率限制](docs/production/rate-limits.md)、[错误处理](docs/production/error-handling.md)
-- **参考资料**：[经典事件回调速查](docs/reference/event-callbacks.md)、[迁移指南](MIGRATION.md)、[示例目录](examples/README.md)
+完整的使用指南与 API 参考请访问[在线文档](https://teahouse-studios.github.io/qq-botpy-sdk/)，也可以直接查阅 [API 导出索引](https://teahouse-studios.github.io/qq-botpy-sdk/api/)。
 
 ## 项目说明
 

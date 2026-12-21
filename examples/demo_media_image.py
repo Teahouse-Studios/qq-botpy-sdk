@@ -4,8 +4,6 @@
 素材图片（``/v2/media-images``）与富媒体消息的 ``file_info`` 属于 2 套独立协议。
 上传素材图片后可获得 ``qqbot-media://image/v1/<token>`` 引用，仅能用于 Markdown 内嵌图片。
 素材图片与富媒体文件各自独立计算配额，引用有效期按 90 天滑动顺延。
-
-平台并非对所有机器人开放 Markdown 权限，未开放时发送会返回权限错误。
 """
 import os
 

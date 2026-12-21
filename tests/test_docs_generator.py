@@ -109,11 +109,8 @@ Issues = "https://github.com/Teahouse-Studios/qq-botpy-sdk/issues"
 
 ## 导航
 
-- [安装](docs/getting-started/installation.md)
-- [快速开始](docs/getting-started/quickstart.md)
-- [发送消息](docs/messaging/sending-messages.md)
+- [在线文档](https://teahouse-studios.github.io/qq-botpy-sdk/)
 - [迁移指南](MIGRATION.md#环境要求)
-- [文档索引](docs/README.md)
 - [示例目录](examples/README.md)
 - [MIT License](LICENSE)
 """,
@@ -133,7 +130,14 @@ Issues = "https://github.com/Teahouse-Studios/qq-botpy-sdk/issues"
     (docs_dir / "_build" / "ignored.png").write_bytes(b"PNG")
     (docs_dir / "_build" / "ignored.md").write_text("# 构建产物\n\n不应收集。\n", encoding="utf-8")
     (docs_dir / "getting-started" / "installation.md").write_text(
-        "# 安装\n\n本文说明环境要求与最小安装，完成后参见[快速开始](quickstart.md)。\n",
+        "# 安装\n\n"
+        "当前版本为 {{sdk.version_tag}}（版本号 {{sdk.version}}），要求 Python {{sdk.python_min}} 及以上版本。"
+        ' <DocHint label="版本要求" kind="detail" '
+        'text="约束为 {{sdk.requires_python}}，占位符示例 `{{sdk.version}}`。" />\n\n'
+        "行内代码 `{{sdk.version}}` 保持原样，完成后参见[快速开始](quickstart.md)。\n\n"
+        "```markdown\n"
+        "{{sdk.version}}\n"
+        "```\n",
         encoding="utf-8",
     )
     (docs_dir / "getting-started" / "quickstart.md").write_text(
@@ -141,7 +145,7 @@ Issues = "https://github.com/Teahouse-Studios/qq-botpy-sdk/issues"
 
 本文说明最小可运行机器人。
 
-查看[安装](installation.md)、[发送消息](../messaging/sending-messages.md#回复文本)与[文档索引](../README.md)。
+查看[安装](installation.md)、[发送消息](../messaging/sending-messages.md#回复文本)与[中间件](../middleware/pipeline.md)。
 
 迁移说明参见[迁移指南](../../MIGRATION.md#环境要求)，参考图示 ![架构](../img/flow.svg)。
 
@@ -170,7 +174,7 @@ Issues = "https://github.com/Teahouse-Studios/qq-botpy-sdk/issues"
         encoding="utf-8",
     )
     (docs_dir / "README.md").write_text(
-        "# 文档索引\n\n- [快速开始](getting-started/quickstart.md)\n- [迁移指南](../MIGRATION.md)\n",
+        "# 文档说明\n\n完整文档请访问 [在线文档](https://teahouse-studios.github.io/qq-botpy-sdk/)。\n",
         encoding="utf-8",
     )
     (docs_dir / "extra-notes.md").write_text("# 补充说明\n\n自动发现页面。\n", encoding="utf-8")
@@ -247,6 +251,7 @@ class ConfigAndMetadataTests(unittest.TestCase):
     def test_default_site_config_structure(self):
         site_cfg = config.default_site_config()
         self.assertIn("architecture-audit.md", site_cfg.excluded_doc_filenames)
+        self.assertIn("docs/README.md", site_cfg.excluded_doc_filenames)
         self.assertEqual(
             [cat.key for cat in site_cfg.categories],
             ["getting-started", "messaging", "framework", "production", "api", "reference"],
@@ -282,7 +287,13 @@ class ConfigAndMetadataTests(unittest.TestCase):
             self.assertNotIn("与", section.title)
         self.assertTrue(categories_by_key["api"].collapsed)
         self.assertTrue(all(grp.collapsed for grp in categories_by_key["api"].groups))
-        self.assertEqual(len(site_cfg.curated_pages), 31)
+        self.assertEqual(len(site_cfg.curated_pages), 30)
+        self.assertFalse(
+            any(
+                page.source_rel == "docs/README.md" or page.dest_rel == "reference/doc-index.md"
+                for page in site_cfg.curated_pages
+            )
+        )
         self.assertEqual(site_cfg.curated_pages[0].dest_rel, "getting-started/installation.md")
         self.assertEqual(site_cfg.curated_pages[1].dest_rel, "getting-started/quickstart.md")
         for page in site_cfg.curated_pages:
@@ -345,6 +356,25 @@ class ConfigAndMetadataTests(unittest.TestCase):
             self.assertEqual(meta.dependencies, ("httpx>=0.28.1,<1",))
             self.assertEqual(meta.optional_dependencies, {"webhook": ("cryptography>=50.0.0,<51",)})
 
+            variables = metadata.build_template_variables(meta)
+            self.assertEqual(variables["sdk.name"], "qq-botpy-sdk")
+            self.assertEqual(variables["sdk.version"], "2.9.0")
+            self.assertEqual(variables["sdk.version_tag"], "v2.9.0")
+            self.assertEqual(variables["sdk.requires_python"], ">=3.10,<4.0")
+            self.assertEqual(variables["sdk.python_min"], "3.10")
+            self.assertEqual(variables["sdk.pypi_url"], "https://pypi.org/project/qq-botpy-sdk/")
+
+            reordered_meta = ProjectMetadata(
+                name="qq-botpy-sdk",
+                version="9.8.7",
+                description="desc",
+                requires_python="<4.0,>=3.11",
+                dependencies=(),
+                repository_url="https://github.com/Teahouse-Studios/qq-botpy-sdk",
+                issues_url="https://github.com/Teahouse-Studios/qq-botpy-sdk/issues",
+            )
+            self.assertEqual(metadata.build_template_variables(reordered_meta)["sdk.python_min"], "3.11")
+
 
 class SourcesTests(unittest.TestCase):
     def test_collect_sources_applies_exclusions_and_discovers_extra_docs(self):
@@ -360,8 +390,10 @@ class SourcesTests(unittest.TestCase):
             self.assertIn("docs/getting-started/quickstart.md", source_rels)
             self.assertIn("docs/messaging/sending-messages.md", source_rels)
             self.assertIn("MIGRATION.md", source_rels)
+            self.assertIn("examples/README.md", source_rels)
             self.assertIn("docs/extra-notes.md", source_rels)
             self.assertIn("docs/extra/nested-notes.md", source_rels)
+            self.assertNotIn("docs/README.md", source_rels)
             self.assertNotIn("docs/_build/ignored.md", source_rels)
             self.assertNotIn("docs/architecture-audit.md", source_rels)
             self.assertFalse(any(rel.endswith((".pdf", ".tmp")) for rel in source_rels))
@@ -437,13 +469,51 @@ title: "示例"
         self.assertIn("第一行在中文词组继续拼接，第二行衔接 `code` 与后续文本。", multiline_body)
         self.assertIn("- 列表项第一行继续说明。", multiline_body)
 
+    def test_expand_template_variables_skips_code_and_comments(self):
+        variables = {
+            "sdk.name": "qq-botpy-sdk",
+            "sdk.version": "9.8.7",
+            "sdk.version_tag": "v9.8.7",
+            "sdk.requires_python": ">=3.11,<4.0",
+            "sdk.python_min": "3.11",
+            "sdk.pypi_url": "https://pypi.org/project/qq-botpy-sdk/",
+        }
+        raw = (
+            "# 安装 {{sdk.version_tag}}\n\n"
+            "当前版本为 {{ sdk.version }}，要求 Python {{sdk.python_min}}（{{sdk.requires_python}}），"
+            "发布页参见 [PyPI]({{sdk.pypi_url}})。\n"
+            '<DocHint label="版本" kind="detail" '
+            'text="版本 {{sdk.version_tag}}，原始写法 `{{sdk.version_tag}}`。" />\n'
+            '<NoticeBox type="info">\n\n包名 {{sdk.name}}，未知变量 {{unknown.token}}。\n\n</NoticeBox>\n'
+            "行内代码 `{{sdk.version}}` 与双反引号 ``{{sdk.requires_python}}`` 保持原样。\n"
+            "<!-- 注释中的 {{sdk.version}} 保持原样 -->\n"
+            "```python\n"
+            'VERSION = "{{sdk.version}}"\n'
+            "```\n"
+            "~~~~markdown\n"
+            "```text\n"
+            "{{sdk.version_tag}}\n"
+            "```\n"
+            "~~~~\n"
+        )
+        expanded = markdown.expand_template_variables(raw, variables)
+        self.assertIn("# 安装 v9.8.7", expanded)
+        self.assertIn("当前版本为 9.8.7，要求 Python 3.11（>=3.11,<4.0）", expanded)
+        self.assertIn("[PyPI](https://pypi.org/project/qq-botpy-sdk/)", expanded)
+        self.assertIn('text="版本 v9.8.7，原始写法 `{{sdk.version_tag}}`。"', expanded)
+        self.assertIn("包名 qq-botpy-sdk，未知变量 {{unknown.token}}。", expanded)
+        self.assertIn("行内代码 `{{sdk.version}}` 与双反引号 ``{{sdk.requires_python}}`` 保持原样。", expanded)
+        self.assertIn("<!-- 注释中的 {{sdk.version}} 保持原样 -->", expanded)
+        self.assertIn('VERSION = "{{sdk.version}}"', expanded)
+        self.assertIn("{{sdk.version_tag}}\n```", expanded)
+
     def test_rewrite_markdown_links_in_memory(self):
         repo_root = Path("/virtual/repo").resolve()
         source_path = (repo_root / "docs" / "getting-started" / "quickstart.md").resolve()
         route_map = {
             (repo_root / "docs" / "getting-started" / "installation.md").resolve(): "/getting-started/installation",
+            (repo_root / "docs" / "getting-started" / "configuration.md").resolve(): "/getting-started/configuration",
             (repo_root / "docs" / "messaging" / "sending-messages.md").resolve(): "/messaging/sending-messages",
-            (repo_root / "docs" / "README.md").resolve(): "/reference/doc-index",
             (repo_root / "MIGRATION.md").resolve(): "/reference/migration",
         }
         image_map = {(repo_root / "docs" / "img" / "a.png").resolve(): "/assets/img/a.png"}
@@ -451,7 +521,7 @@ title: "示例"
 
         raw = (
             "参见[安装](installation.md)、[发消息](../messaging/sending-messages.md#回复文本)、"
-            "[索引](../README.md)、[迁移](../../MIGRATION.md#env)、"
+            "[配置](configuration.md)、[迁移](../../MIGRATION.md#env)、"
             "![图](../img/a.png)、[许可](../../LICENSE)、[查询](?tab=1)\n"
             "行内 `[不改](missing.md)`\n"
             "```md\n[不改](missing.md)\n```\n"
@@ -468,7 +538,7 @@ title: "示例"
         )
         self.assertIn("[安装](/getting-started/installation)", rewritten)
         self.assertIn("[发消息](/messaging/sending-messages#回复文本)", rewritten)
-        self.assertIn("[索引](/reference/doc-index)", rewritten)
+        self.assertIn("[配置](/getting-started/configuration)", rewritten)
         self.assertIn("[迁移](/reference/migration#env)", rewritten)
         self.assertIn("![图](/assets/img/a.png)", rewritten)
         self.assertIn("[许可](https://github.com/Teahouse-Studios/qq-botpy-sdk/blob/master/LICENSE)", rewritten)
@@ -480,8 +550,8 @@ title: "示例"
         source_path = (repo_root / "docs" / "getting-started" / "quickstart.md").resolve()
         route_map = {
             (repo_root / "docs" / "getting-started" / "installation.md").resolve(): "/getting-started/installation",
+            (repo_root / "docs" / "getting-started" / "configuration.md").resolve(): "/getting-started/configuration",
             (repo_root / "docs" / "messaging" / "sending-messages.md").resolve(): "/messaging/sending-messages",
-            (repo_root / "docs" / "README.md").resolve(): "/reference/doc-index",
             (repo_root / "MIGRATION.md").resolve(): "/reference/migration",
         }
         image_map = {(repo_root / "docs" / "img" / "a.png").resolve(): "/assets/img/a.png"}
@@ -493,7 +563,7 @@ title: "示例"
             "[`Client`](../messaging/sending-messages.md#回复文本)、"
             "[迁移](../../MIGRATION.md#env) 与 [许可](../../LICENSE)。\\n"
             '行内代码 `[忽略](installation.md)` 保持原样。" />\n'
-            '<DocHint label="单引号" kind="tip" text=\'默认值 "auto"，参见 [索引](../README.md)。\' />\n'
+            '<DocHint label="单引号" kind="tip" text=\'默认值 "auto"，参见 [配置](configuration.md)。\' />\n'
             "<DocHint\n"
             '  label="多行"\n'
             "  title=\"text='[不改](installation.md)'\"\n"
@@ -522,7 +592,7 @@ title: "示例"
         self.assertIn("[迁移](/reference/migration#env)", only_hints)
         self.assertIn("[许可](https://github.com/Teahouse-Studios/qq-botpy-sdk/blob/master/LICENSE)", only_hints)
         self.assertIn("`[忽略](installation.md)`", only_hints)
-        self.assertIn("text='默认值 \"auto\"，参见 [索引](/reference/doc-index)。'", only_hints)
+        self.assertIn("text='默认值 \"auto\"，参见 [配置](/getting-started/configuration)。'", only_hints)
         self.assertIn("title=\"text='[不改](installation.md)'\"", only_hints)
         self.assertIn('text="跨行参见 [发消息](/messaging/sending-messages)"', only_hints)
         self.assertIn("支持 `a \\| b`，参见 [安装](/getting-started/installation)。", only_hints)
@@ -534,7 +604,7 @@ title: "示例"
         combined = markdown.rewrite_markdown_links(
             "正文 [`Client`](installation.md)。\n"
             '<DocHint label="提示" kind="tip">插槽 [发消息](../messaging/sending-messages.md)</DocHint>\n'
-            '<NoticeBox type="warning">\n\n警告 [索引](../README.md)。\n\n</NoticeBox>\n'
+            '<NoticeBox type="warning">\n\n警告 [配置](configuration.md)。\n\n</NoticeBox>\n'
             "<!-- [注释忽略](installation.md) -->\n"
             '<DocHint label="细节" kind="detail" text="属性 [安装](installation.md)" />\n',
             source_path,
@@ -545,7 +615,7 @@ title: "示例"
         )
         self.assertIn("正文 [`Client`](/getting-started/installation)。", combined)
         self.assertIn('<DocHint label="提示" kind="tip">插槽 [发消息](/messaging/sending-messages)</DocHint>', combined)
-        self.assertIn("警告 [索引](/reference/doc-index)。", combined)
+        self.assertIn("警告 [配置](/getting-started/configuration)。", combined)
         self.assertIn("<!-- [注释忽略](installation.md) -->", combined)
         self.assertIn('text="属性 [安装](/getting-started/installation)"', combined)
 
@@ -605,7 +675,7 @@ title: "示例"
             version="2.9.0",
             description="desc",
             requires_python=">=3.10",
-            dependencies=(),
+            dependencies=("httpx>=0.28.1,<1",),
             repository_url="https://github.com/Teahouse-Studios/qq-botpy-sdk",
             issues_url="https://github.com/Teahouse-Studios/qq-botpy-sdk/issues",
         )
@@ -1180,7 +1250,7 @@ class VitePressAdapterTests(unittest.TestCase):
             version="2.9.0",
             description="Async SDK",
             requires_python=">=3.10",
-            dependencies=(),
+            dependencies=("httpx>=0.28.1,<1",),
             repository_url="https://github.com/Teahouse-Studios/qq-botpy-sdk",
             issues_url="https://github.com/Teahouse-Studios/qq-botpy-sdk/issues",
         )
@@ -1292,6 +1362,7 @@ class VitePressAdapterTests(unittest.TestCase):
         config_text = vitepress.render_vitepress_config(bundle, theme, site_cfg)
         self.assertIn('"base": "/qq-botpy-sdk/"', config_text)
         self.assertIn('"version": "v2.9.0"', config_text)
+        self.assertIn('"httpx>=0.28.1,<1"', config_text)
         self.assertIn('"ignoreDeadLinks": false', config_text)
         self.assertIn('"link": "/messaging/receiving-events"', config_text)
         self.assertIn('"text": "消息处理"', config_text)
@@ -1775,6 +1846,9 @@ class PipelineIntegrationTests(unittest.TestCase):
             self.assertIn("/production/gateway", summary.routes)
             self.assertIn("/reference/extra-notes", summary.routes)
             self.assertIn("/reference/extra/nested-notes", summary.routes)
+            self.assertIn("/reference/examples", summary.routes)
+            self.assertNotIn("/reference/doc-index", summary.routes)
+            self.assertFalse((src_dir / "reference" / "doc-index.md").exists())
             self.assertIn("/api/", summary.routes)
             self.assertIn("/api/client", summary.routes)
             self.assertIn("/api/apiclient", summary.routes)
@@ -1793,6 +1867,8 @@ class PipelineIntegrationTests(unittest.TestCase):
             self.assertNotIn("## 导航", index_md)
 
             config_mts = (src_dir / ".vitepress" / "config.mts").read_text(encoding="utf-8")
+            self.assertIn('"version": "v2.9.0"', config_mts)
+            self.assertNotIn("/reference/doc-index", config_mts)
             self.assertIn('"text": "消息处理"', config_mts)
             self.assertIn('"text": "媒体处理"', config_mts)
             self.assertIn('"text": "中间件"', config_mts)
@@ -1857,7 +1933,51 @@ class PipelineIntegrationTests(unittest.TestCase):
                 pipeline.assemble_site(repo_root, base="/qq-botpy-sdk/")
             self.assertIn("../messaging/missing.md", str(ctx.exception))
 
+    def test_version_change_updates_all_compile_time_outputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            repo_root = tmp_path / "repo"
+            theme_root = tmp_path / "theme"
+            src_dir = tmp_path / "out" / "src"
+            _create_sample_repo(repo_root)
+            _create_fake_theme(theme_root)
+
+            pyproject_path = repo_root / "pyproject.toml"
+            updated_pyproject = (
+                pyproject_path.read_text(encoding="utf-8")
+                .replace('version = "2.9.0"', 'version = "9.8.7"')
+                .replace('requires-python = ">=3.10,<4.0"', 'requires-python = ">=3.11,<4.0"')
+            )
+            pyproject_path.write_text(updated_pyproject, encoding="utf-8")
+
+            summary = pipeline.generate_site(repo_root, theme_root, src_dir, base="/qq-botpy-sdk/")
+            self.assertNotIn("/reference/doc-index", summary.routes)
+            self.assertFalse((src_dir / "reference" / "doc-index.md").exists())
+
+            index_md = (src_dir / "index.md").read_text(encoding="utf-8")
+            home_line = next(line for line in index_md.splitlines() if line.startswith("home: "))
+            home_payload = json.loads(json.loads(home_line[len("home: ") :]))
+            self.assertEqual(home_payload["stats"][0]["value"], "v9.8.7")
+            self.assertNotIn("2.9.0", index_md)
+
+            api_index_md = (src_dir / "api" / "index.md").read_text(encoding="utf-8")
+            self.assertIn("- 当前版本：`v9.8.7`", api_index_md)
+            self.assertIn("- Python 版本要求：`>=3.11,<4.0`", api_index_md)
+            self.assertNotIn("2.9.0", api_index_md)
+
+            config_mts = (src_dir / ".vitepress" / "config.mts").read_text(encoding="utf-8")
+            self.assertIn('"version": "v9.8.7"', config_mts)
+            self.assertNotIn("2.9.0", config_mts)
+
+            install_md = (src_dir / "getting-started" / "installation.md").read_text(encoding="utf-8")
+            self.assertIn("当前版本为 v9.8.7（版本号 9.8.7），要求 Python 3.11 及以上版本。", install_md)
+            self.assertIn('text="约束为 >=3.11,<4.0，占位符示例 `{{sdk.version}}`。"', install_md)
+            self.assertIn("行内代码 `{{sdk.version}}` 保持原样", install_md)
+            self.assertIn("```markdown\n{{sdk.version}}\n```", install_md)
+            self.assertNotIn("2.9.0", install_md)
+
     def test_root_and_index_markdown_docs_exclude_vue_hint_components(self):
+        online_docs_url = "https://teahouse-studios.github.io/qq-botpy-sdk/"
         for rel in ("README.md", "README.rst", "MIGRATION.md", "docs/README.md", "examples/README.md"):
             path = REPO_ROOT / rel
             if not path.is_file():
@@ -1865,6 +1985,16 @@ class PipelineIntegrationTests(unittest.TestCase):
             text = path.read_text(encoding="utf-8")
             self.assertNotIn("<DocHint", text, f"{rel} 不应包含站点专用组件 <DocHint>")
             self.assertNotIn("<NoticeBox", text, f"{rel} 不应包含站点专用组件 <NoticeBox>")
+            self.assertNotIn("<DocsHome", text, f"{rel} 不应包含站点专用组件 <DocsHome>")
+            self.assertNotIn("{{sdk.", text, f"{rel} 不应包含未展开的模板变量")
+            self.assertNotIn("2.4.1", text, f"{rel} 不应包含硬编码旧版本号")
+            self.assertNotIn("/reference/doc-index", text, f"{rel} 不应引用已移除的文档索引路由")
+        for rel in ("README.md", "README.rst", "docs/README.md"):
+            text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+            self.assertIn(online_docs_url, text, f"{rel} 必须直接指向在线文档站点")
+            self.assertNotIn("docs/README.md", text, f"{rel} 不应指向仓库内 docs/README.md 索引")
+            self.assertNotIn("## 文档导航", text, f"{rel} 不应保留手写文档导航索引")
+            self.assertNotIn("docs/getting-started/", text, f"{rel} 不应罗列 docs/ 内手写文档索引")
 
     def test_real_repository_docs_generate_without_dead_links(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1910,7 +2040,6 @@ class PipelineIntegrationTests(unittest.TestCase):
                 "/reference/event-callbacks",
                 "/reference/extensions",
                 "/reference/local-testing",
-                "/reference/doc-index",
                 "/reference/migration",
                 "/reference/examples",
                 "/api/",
@@ -1930,6 +2059,7 @@ class PipelineIntegrationTests(unittest.TestCase):
                 "/reference/events",
                 "/reference/messaging",
                 "/reference/transport",
+                "/reference/doc-index",
                 "/api/core",
                 "/api/protocol",
                 "/api/middleware",
@@ -1951,6 +2081,8 @@ class PipelineIntegrationTests(unittest.TestCase):
             self.assertNotIn("roles", home_payload)
             self.assertNotIn("start", home_payload["sections"])
             self.assertEqual(home_payload["topics"][0]["href"], "/getting-started/installation")
+            self.assertEqual(home_payload["stats"][0]["value"], "v3.0.0")
+            self.assertFalse((src_dir / "reference" / "doc-index.md").exists())
             docs_home_path = src_dir / ".vitepress" / "theme" / "components" / "content" / "DocsHome.vue"
             self.assertTrue(docs_home_path.is_file())
             docs_home_vue = docs_home_path.read_text(encoding="utf-8")
@@ -1969,6 +2101,8 @@ class PipelineIntegrationTests(unittest.TestCase):
             self.assertNotIn('variant="mesh"', docs_home_vue)
 
             api_index_md = (src_dir / "api" / "index.md").read_text(encoding="utf-8")
+            self.assertIn("- 当前版本：`v3.0.0`", api_index_md)
+            self.assertIn("- Python 版本要求：`>=3.10,<4.0`", api_index_md)
             self.assertNotIn("#botpy-", api_index_md)
             self.assertIn("## 运行环境", api_index_md)
             self.assertNotIn("## 版本与环境", api_index_md)
@@ -1988,6 +2122,21 @@ class PipelineIntegrationTests(unittest.TestCase):
             self.assertNotIn("、 [`", client_api_md)
 
             config_mts = (src_dir / ".vitepress" / "config.mts").read_text(encoding="utf-8")
+            self.assertIn('"version": "v3.0.0"', config_mts)
+            self.assertNotIn("2.4.1", config_mts)
+            self.assertNotIn("/reference/doc-index", config_mts)
+
+            install_md = (src_dir / "getting-started" / "installation.md").read_text(encoding="utf-8")
+            self.assertIn("当前版本为 v3.0.0", install_md)
+            self.assertIn("Python 3.10 及以上版本", install_md)
+            self.assertIn("Python 版本要求为 >=3.10,<4.0", install_md)
+            self.assertNotIn("{{sdk.", install_md)
+            self.assertNotIn("2.4.1", install_md)
+
+            for md_file in src_dir.rglob("*.md"):
+                md_text = md_file.read_text(encoding="utf-8")
+                self.assertNotIn("2.4.1", md_text, f"{md_file} 不应包含旧版本号 2.4.1")
+                self.assertNotIn("/reference/doc-index", md_text, f"{md_file} 不应包含已移除路由 /reference/doc-index")
             for subgroup_label in (
                 "消息收发",
                 "消息处理",
