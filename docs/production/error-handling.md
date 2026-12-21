@@ -1,12 +1,12 @@
-# 异常处理与重试策略
+# 错误处理
 
-本文介绍 `qq-botpy-sdk` 的结构化异常体系、开放平台 API 重试规则、`MessageSendPolicy` 消息发送失败处置与消息撤回异常分类。
+本文说明 `qq-botpy-sdk` 的异常分类、捕获方式与开放平台重试策略。
 
-## 日常异常捕获
+## 捕获异常
 
-调用 `Client` 或 `client.api` 的异步方法时，可以按异常类型捕获并区分参数错误、登录认证失败、频率限制、服务端异常与网络传输故障。
+调用 `Client` 或 `client.api` 的异步方法时，可按异常类型区分参数错误、认证失败、频率限制、服务端异常与网络故障。编写 `except` 分支时，具体子类必须位于 `ApiError` 与 `BotPyError` 之前。 <DocHint label="导入路径" kind="detail" text="`ApiError`、`BadRequestError`、`AuthenticationError`、`RateLimitError` 与 `TransportError` 定义于 `botpy.protocol.errors`，均可从 `botpy.protocol` 或 `botpy.errors` 导入。" /> <DocHint label="状态映射" kind="rule" text="通过 `Client` 或 `BotHttp` 调用收到 HTTP `5xx` 时抛出 `ServerError`。\n独立使用 `ApiClient` 时统一抛出 `ApiError`，可通过 `exc.status` 或 `exc.is_server_error` 判断。" />
 
-以下示例演示常见的异常处理分支：
+示例：
 
 ```python
 from botpy.errors import (
@@ -34,122 +34,89 @@ except TransportError as exc:
     print("网络连接或等待超时：", exc.attempts, exc.cause)
 ```
 
-说明：
+## 异常类型
 
-- `ApiError`、`BadRequestError`、`AuthenticationError`、`RateLimitError` 与 `TransportError` 定义于 `botpy.protocol.errors`，同时从 `botpy.protocol` 与 `botpy.errors` 导出。
-- `ServerError` 定义于 `botpy.errors`，通过 `Client` 或 `BotHttp` 调用接口收到 HTTP `5xx` 时抛出。独立使用 `ApiClient` 时统一抛出 `ApiError`，可通过 `exc.status` 或 `exc.is_server_error` 判断。
-- `except` 分支应将具体子类写在 `ApiError` 与 `BotPyError` 之前。
+### 核心异常
 
-## 异常体系与辅助属性
+全部结构化异常均继承自 `BotPyError(RuntimeError)`：
 
-核心结构化异常均继承自 `BotPyError(RuntimeError)`：
-
-| 异常类 | 基类 | 关键属性与触发场景 |
+| 异常类 | 基类 | 说明 |
 | --- | --- | --- |
 | `BotPyError` | `RuntimeError` | SDK 全部结构化异常的统一基类 |
-| `ApiError` | `BotPyError` | 开放平台返回错误，携带 `status`、`code`、`trace_id`、`method`、`url`、`response`、`retry_after` |
+| `ApiError` | `BotPyError` | 开放平台返回错误，携带 `status`、`code`、`trace_id`、`method`、`url`、`response`、`retry_after` <DocHint label="其他子类" kind="detail" text="`NotFoundError`（`404`）、`MethodNotAllowedError`（`405`）与 `ServerError`（`5xx`）均继承自 `ApiError`。" /> |
 | `BadRequestError` | `ApiError` | HTTP `400` 或 `422`，表示请求参数或格式校验失败 |
-| `AuthenticationError` | `ApiError` | HTTP `401`、`403` 或 `err_code == 40011027`，表示登录信息无效、过期或缺少接口权限 |
-| `RateLimitError` | `ApiError` | HTTP `429`，表示触发平台频率限制，可读取 `retry_after` |
+| `AuthenticationError` | `ApiError` | HTTP `401`、`403` 或 `err_code == 40011027`，表示访问令牌无效、过期或缺少接口权限 <DocHint label="兼容子类" kind="detail" text="`botpy.errors` 保留 `AuthenticationFailedError`（`401`）与 `ForbiddenError`（`403`）作为兼容子类，新代码建议直接捕获 `AuthenticationError`。" /> |
+| `RateLimitError` | `ApiError` | HTTP `429`，表示触发平台频率限制，可读取 `retry_after` <DocHint label="兼容子类" kind="detail" text="`SequenceNumberError`（`429`）继承自 `RateLimitError`，新代码建议直接捕获 `RateLimitError`。" /> |
 | `MessageRecallError` | `ApiError` | 消息撤回失败基类，携带分类属性 `reason` 与 `original_error` |
 | `TransportError` | `BotPyError` | 网络超时、连接断开、代理错误或网关等待超时，携带 `method`、`url`、`cause`、`attempts` |
-| `MessageSendTimeoutError` | `TransportError` | 消息发送重试总耗时超过策略上限，额外携带 `elapsed`、`timeout`、`last_code`，从 `botpy.protocol` 或 `botpy.protocol.send_policy` 导入 |
+| `MessageSendTimeoutError` | `TransportError` | 消息发送重试总耗时超过策略上限，额外携带 `elapsed`、`timeout`、`last_code` <DocHint label="导入路径" kind="detail" text="该异常类从 `botpy.protocol` 或 `botpy.protocol.send_policy` 导入。" /> |
 | `UploadDailyLimitExceededError` | `BotPyError` | 分片上传准备阶段触发平台每日上传额度上限，携带 `file_path`、`file_size` |
 | `MediaImageQuotaExceededError` | `BotPyError` | 素材图片数量超过上限且自动释放未能腾出空间，携带 `total`、`deleted`、`max_rounds` |
 
-`botpy.errors` 同时保留了兼容状态异常子类：
+常用错误分类与异步受理判断如下：
 
-- `AuthenticationFailedError`（`401`）与 `ForbiddenError`（`403`）继承自 `AuthenticationError`，新代码建议直接捕获 `AuthenticationError`。
-- `SequenceNumberError`（`429`）继承自 `RateLimitError`，新代码建议直接捕获 `RateLimitError`。
-- `NotFoundError`（`404`）、`MethodNotAllowedError`（`405`）与 `ServerError`（`5xx`）继承自 `ApiError`。
+- **分类属性**：`ApiError` 提供 `is_server_error`、`is_token_expired`、`is_retryable`、`is_relation_invalid` 与 `is_daily_proactive_limit` 5 个只读属性。 <DocHint label="字段提取" kind="detail" text="`ApiError.from_response()` 优先从响应体提取 `err_code`（其次 `code`）写入 `ApiError.code`。\n优先从响应标头 `X-Tps-trace-Id` 提取 `trace_id`，缺少该标头时回退读取响应体中的 `trace_id`。" /> <DocHint label="辅助函数" kind="detail" text="`botpy.protocol`、`botpy.protocol.errors` 与 `botpy.errors` 均导出 `is_server_error_code()`、`is_token_expired_error_code()`、`is_retryable_error_code()`、`is_relation_invalid_error_code()`、`is_daily_proactive_limit_error_code()` 与 `recall_error_from_api_error()`。\n`botpy.protocol.errors` 还提供 `extract_error_code()` 与 `extract_exception_error_code()`。" />
+- **异步受理代码**：HTTP `201` 或 `202` 响应中 `err_code` 为 `304023`（推送消息）或 `304024`（回复消息）属于正常异步受理结果。 <DocHint label="导入路径" kind="detail" text="对应常量 `ACCEPTED_ERR_CODES` 从 `botpy.protocol` 或 `botpy.protocol.send_policy` 导入。" />
 
-关于错误字段解析与辅助接口的说明：
+### 撤回异常
 
-- `ApiError.from_response()` 优先从响应体提取 `err_code`（其次 `code`）写入 `ApiError.code`，并优先从响应标头 `X-Tps-trace-Id` 提取 `trace_id`（缺少该标头时回退读取响应体中的 `trace_id`）。
-- `ApiError` 提供 `5` 个只读分类属性，包括 `is_server_error`、`is_token_expired`、`is_retryable`、`is_relation_invalid` 与 `is_daily_proactive_limit`。
-- `botpy.protocol`、`botpy.protocol.errors` 与 `botpy.errors` 同步导出以下常量与判断函数：
-  - **常量**：`SERVER_ERROR_CODE_MIN`（`50000000`）、`SERVER_ERROR_CODE_MAX`（`59999999`）、`TOKEN_EXPIRED_ERR_CODE`（`40011027`）、`RELATION_INVALID_ERR_CODES`、`DAILY_PROACTIVE_LIMIT_ERR_CODES`、`USER_REJECTED_ERR_CODES`、`PROACTIVE_DISABLED_ERR_CODES`。
-  - **函数**：`is_server_error_code()`、`is_token_expired_error_code()`、`is_retryable_error_code()`、`is_relation_invalid_error_code()`、`is_daily_proactive_limit_error_code()` 与 `recall_error_from_api_error()`。
-- 响应体与异常错误代码提取函数 `extract_error_code()` 与 `extract_exception_error_code()` 定义于 `botpy.protocol.errors`。
-- 平台异步受理成功响应（HTTP `201` 或 `202`）中，`err_code` 为 `304023`（推送消息异步调用成功）或 `304024`（回复消息异步调用成功）时属于正常受理结果，对应常量 `ACCEPTED_ERR_CODES` 从 `botpy.protocol` 或 `botpy.protocol.send_policy` 导入。
+调用 `client.recall_message()`、`client.api.recall_group_message()` 或 `client.api.recall_c2c_message()` 失败时，以下 5 个错误代码会映射为 `MessageRecallError` 子类。 <DocHint label="异常链" kind="detail" text="撤回子类均保留 `code`、`trace_id`、`method` 与 `url`，原始 `ApiError` 保存在 `original_error` 属性与 `__cause__` 中。\n遇到未收录的错误代码时，SDK 直接抛出原始 `ApiError`，捕获时请将具体子类写在 `ApiError` 之前。" />
 
-## 平台 API 重试原则与重点错误处置
-
-依据 QQ 开放平台 API 调用指南，调用方必须依据 `err_code` 而非 `message` 文本判断失败原因。仅以下 `2` 类错误代码允许重试：
-
-- **服务端内部错误（`50000000`–`59999999`）**：采用带随机抖动的指数退避重试，并严格限制最大重试次数。无限重试或高频无效调用会触发平台暂停接口能力。
-- **AccessToken 无效或过期（`40011027`）**：刷新访问令牌后重试 `1` 次。`ApiClient` 在任意 HTTP 状态码（包括 `200`、`400`、`401` 与 `403`）下检测到 `40011027` 均会强制刷新令牌并重发 `1` 次，再次失败则立即抛出 `AuthenticationError`。
-
-其余调用约束如下：
-
-- 当响应体包含 `4xxxx` 业务错误代码时，即使 HTTP 状态码为 `500`，`ApiClient` 也会跳过重试并直接抛出 `ApiError`。
-- 重试发送消息类接口时必须复用同一个 `msg_id` 与 `msg_seq`，使平台能够按 `(msg_id, msg_seq)` 去重。
-
-以下重点业务错误代码均不可重试，建议按场景执行对应处置：
-
-| 场景分类 | 错误代码 | 建议处置方式 |
-| --- | --- | --- |
-| 关系链失效 | `40011028`（资源、用户或群已注销）、`40054004`（无好友关系）、`40034101`（机器人非群成员）、`40011036`（查询参数 `user_id` 无效） | 清理本机关系链缓存并停止发送，待关系重新建立后再恢复 |
-| 每日主动消息上限 | `40034145`（单用户每日 `1000` 条）、`40034146`（单群每日 `1000` 条） | 检查 `msg_id`、`event_id`、`msg_seq` 传递与重试逻辑，降低发送频率或改用被动回复 |
-| 用户拒收主动消息 | `40054013`（`USER_REJECTED_ERR_CODES`）、`40034102`、`40034035` | 停止向该用户推送主动消息 |
-| 群主动消息开关未启用 | `40034105`（`PROACTIVE_DISABLED_ERR_CODES`） | 等待群主或管理员启用主动消息开关，或改用被动回复 |
-
-## 消息发送失败策略（`MessageSendPolicy`）
-
-`Client.send()` 与所有绑定客户端消息对象的 `.reply()` 方法均通过 `botpy.protocol.MessageSendPolicy` 按平台 `err_code` 与网络错误类型执行分类处置。
-
-### 4 类发送错误处置
-
-| 分类 | 常量表 | 触发场景 | 处置动作 |
+| 错误代码 | 异常类 | `reason` 属性 | 含义 |
 | --- | --- | --- | --- |
-| `passive_fallback` | `PASSIVE_FALLBACK_CODES` | `msg_id` 或 `event_id` 过期、无效、越权或被动回复超过上限 | 移除 `msg_id`、`event_id`、`msg_seq` 后回退为主动消息重发 `1` 次 |
-| `duplicate` | `DUPLICATE_MESSAGE_CODES` | 消息去重（`40054005`） | 首次发送时更换新的 `msg_seq` 重发 `1` 次，再次去重或网络重试后去重则立即抛出异常 |
-| `transient` | `TRANSIENT_CODES` 与 `50000000`–`59999999` | 平台服务端内部错误、HTTP `429` 或短时服务异常（例如图片转存失败） | 复用原 `msg_id` 与 `msg_seq`，按带抖动的 `backoff_base * 2 ** (n - 1)` 秒指数退避重发，受总时长上限约束 |
-| `unreachable` | `UNREACHABLE_CODES` | 已知不可达或确定性失败（例如非群成员、被禁止发言、内容违规、配额耗尽） | 立即抛出 `ApiError` |
+| `40062003` | `RecallPermissionDeniedError` | `"permission_denied"` | 无权撤回该消息 |
+| `40064004` | `RecallWindowExpiredError` | `"window_expired"` | 已超出 2 分钟撤回时限 |
+| `40064009` | `MessageRecalledByOtherError` | `"recalled_by_other"` | 消息已被其他成员撤回 |
+| `40064010` | `MessageAlreadyRecalledError` | `"already_recalled_by_bot"` | 消息已被机器人自身撤回 |
+| `50065001` | `RecallRetryableError` | `"retry_later"` | 平台短时失败，可稍后重试 |
 
-未收录在分类表中的未知错误代码一律按不可重试处理并直接抛出 `ApiError`，防止重复投递。
+## 重试策略
 
-### 回退主动消息的错误代码
+### 平台重试原则
 
-以下错误代码会触发被动回复回退为主动消息：
+依据 QQ 开放平台 API 调用指南，调用方必须依据 `err_code` 而非 `message` 文本判断失败原因，仅以下 2 类错误代码允许重试：
 
-| 错误代码 | 含义 |
+- **服务端内部错误（`50000000`–`59999999`）**：采用带随机抖动的指数退避重试，并严格限制最大重试次数。 <DocHint label="业务优先" kind="rule" text="响应体包含 `4xxxx` 业务错误代码时，即使 HTTP 状态码为 `500`，`ApiClient` 也会跳过重试并直接抛出 `ApiError`。" />
+- **访问令牌无效（`40011027`）**：刷新访问令牌后仅重试 1 次。`ApiClient` 在任意 HTTP 状态码（包括 `200`、`400`、`401`、`403`）下检测到该错误代码均会刷新并重发 1 次，再次失败立即抛出 `AuthenticationError`。
+
+<NoticeBox type="warning">
+
+无限重试或高频无效调用会触发平台暂停机器人接口能力。重试发送消息类接口时必须复用同一个 `msg_id` 与 `msg_seq`，使平台能够按 `(msg_id, msg_seq)` 去重。
+
+</NoticeBox>
+
+HTTP 层与消息发送层的重试职责分工如下：
+
+| 层级 | 职责 |
 | --- | --- |
-| `304103` | 消息 ID 已过期，无法回复 |
-| `304026` | 回复的消息 ID 错误 |
-| `304027` | 回复的消息已过期 |
-| `304028` | 非提及当前用户的消息禁止回复 |
-| `40034005` | 回复消息的 `msg_id` 已过期 |
-| `40034024` | 请求参数 `msg_id` 无效或越权 |
-| `40034025` | 请求参数 `event_id` 无效 |
-| `40034026` | 请求参数 `event_id` 已过期 |
-| `40034027` | 该事件不支持回复消息 |
-| `40034128` | 被动回复时间或次数超过上限 |
+| `ApiClient` | 负责 HTTP 层通用重试，涵盖幂等方法重试、`401` 与 `40011027` 单次刷新令牌，以及 `429` 或 `50000000`–`59999999` 带抖动退避 |
+| `MessageSendPolicy` | 负责消息发送业务层的 `err_code` 分类处理、相同 `(msg_id, msg_seq)` 幂等重发与发送总时长上限控制 |
 
-说明：
+### 消息发送策略
 
-- 回退仅执行 `1` 次。若消息本身为主动消息，则直接向上抛出异常。
-- 回退为主动消息发送成功后，`ReplyLimiter` 仅在真正以被动回复送达时计入被动回复次数。
+`Client.send()` 与所有绑定客户端的消息对象 `.reply()` 方法均通过 `botpy.protocol.MessageSendPolicy` 按平台 `err_code` 分类处理失败请求。 <DocHint label="未知代码" kind="rule" text="未收录在分类表中的未知错误代码一律按不可重试处理，直接抛出 `ApiError`，防止重复投递。" />
 
-### 网络异常退避与发送确定性
+| 分类 | 常量表 | 触发场景 | 后续操作 |
+| --- | --- | --- | --- |
+| `passive_fallback` | `PASSIVE_FALLBACK_CODES` | `msg_id` 或 `event_id` 过期、无效、越权或被动回复超过上限 | 移除 `msg_id`、`event_id`、`msg_seq` 后回退为主动消息重发 1 次 |
+| `duplicate` | `DUPLICATE_MESSAGE_CODES` | 消息去重（`40054005`） | 首次发送时更换新的 `msg_seq` 重发 1 次，再次去重或网络重试后去重则立即抛出异常 |
+| `transient` | `TRANSIENT_CODES` 与 `50000000`–`59999999` | 平台服务端内部错误、HTTP `429` 或短时服务异常（例如图片转存失败） | 复用原 `msg_id` 与 `msg_seq`，按带抖动的 `backoff_base * 2 ** (n - 1)` 秒指数退避重发，受总时长上限约束 |
+| `unreachable` | `UNREACHABLE_CODES` | 目标无法送达或确定失败（例如非群成员、被禁止发言、内容违规、配额耗尽） | 立即抛出 `ApiError` |
 
-针对 `httpx` 网络超时、连接中断、协议错误与代理错误，`MessageSendPolicy` 按发送确定性区分 `2` 种情形：
+### 网络异常退避
 
-| 失败类型 | 典型原因 | 处置策略 |
+针对 `httpx` 网络超时、连接中断、协议错误与代理错误，`MessageSendPolicy` 按请求发送状态区分 2 种情形。 <DocHint label="退避参数" kind="detail" text="默认退避基数 `backoff_base` 为 `3.0` 秒（基础退避序列为 `3`、`6`、`12`、`24` 秒），单次逻辑发送总时长上限 `total_timeout` 为 `60.0` 秒。\n下一次退避超出总时长上限，或尝试次数达到 `max_attempts` 时停止重试并抛出 `MessageSendTimeoutError`。" /> <DocHint label="边界例外" kind="rule" text="遇到客户端内部状态引发的 `TransportError`（例如网关未就绪超时 `attempts=0` 或客户端已关闭）时，策略会跳过退避循环并直接抛出该异常。\n主动消息缺少 `(msg_id, msg_seq)` 去重保护，结果未知时默认停止重发。若业务允许重复投递，可传入 `replay_ambiguous_proactive=True`。" />
+
+| 失败类型 | 典型原因 | 后续操作 |
 | --- | --- | --- |
-| 请求确定未发出 | 连接失败、连接超时、连接池超时 | 主动消息与被动回复均按指数退避重发 |
-| 请求已发出但结果未知 | 读超时、连接中断、协议错误 | 被动回复重发，主动消息默认直接抛出异常 |
+| 请求确定未发送 | 连接失败、连接超时、连接池超时 | 主动消息与被动回复均按指数退避重发 |
+| 请求已发送但结果未知 | 读取超时、连接中断、协议错误 | 被动回复重发，主动消息默认直接抛出异常 |
 
-说明：
+### 自定义发送策略
 
-- 默认退避基数 `backoff_base` 为 `3.0` 秒（基础退避序列为 `3`、`6`、`12`、`24` 秒），单次逻辑发送总时长上限 `total_timeout` 为 `60.0` 秒。
-- 下一次退避将超出总时长上限，或尝试次数达到 `max_attempts` 时，停止重试并抛出 `MessageSendTimeoutError`。
-- 客户端内部状态引发的 `TransportError`（例如网关未就绪超时 `attempts=0` 或客户端已关闭）直接抛出，跳过退避循环。
-- 主动消息缺少 `(msg_id, msg_seq)` 去重保护，因此结果未知时默认停止重发。若业务允许重复投递，可传入 `replay_ambiguous_proactive=True`。
+可通过 `Client(send_policy=MessageSendPolicy(...))` 调整发送超时、退避基数、随机抖动比例与最大尝试次数。 <DocHint label="抖动默认" kind="detail" text="`Client` 默认创建 `backoff_jitter=0.2`（`DEFAULT_BACKOFF_JITTER`）的策略实例。\n独立构造 `MessageSendPolicy()` 时 `backoff_jitter` 默认为 `0.0`，支持传入 `jitter_random` 固定测试随机源。" />
 
-### 自定义 `MessageSendPolicy` 与分层职责
-
-以下示例演示如何调整发送超时、退避基数、随机抖动比例与最大尝试次数：
+示例：
 
 ```python
 import botpy
@@ -167,36 +134,38 @@ client = botpy.Client(
 )
 ```
 
-说明：
+## 常见错误代码
 
-- `Client` 默认创建 `backoff_jitter=0.2`（`DEFAULT_BACKOFF_JITTER`）的策略实例。独立构造 `MessageSendPolicy()` 时 `backoff_jitter` 默认为 `0.0`，并支持传入 `jitter_random` 固定测试随机源。
+### 不可重试业务错误
 
-HTTP 层与消息发送层的重试职责分工如下：
+以下重点业务错误代码均不可重试，请按场景采取对应措施。 <DocHint label="常量导出" kind="detail" text="`SERVER_ERROR_CODE_MIN`（`50000000`）、`SERVER_ERROR_CODE_MAX`（`59999999`）、`TOKEN_EXPIRED_ERR_CODE`（`40011027`）、`RELATION_INVALID_ERR_CODES`、`DAILY_PROACTIVE_LIMIT_ERR_CODES`、`USER_REJECTED_ERR_CODES` 与 `PROACTIVE_DISABLED_ERR_CODES` 均可从 `botpy.protocol`、`botpy.protocol.errors` 或 `botpy.errors` 导入。" />
 
-| 层级 | 职责 |
+| 场景分类 | 错误代码 | 建议措施 |
+| --- | --- | --- |
+| 关系链失效 | `40011028`（资源、用户或群已注销）、`40054004`（无好友关系）、`40034101`（机器人非群成员）、`40011036`（查询参数 `user_id` 无效） | 清理本机关系链缓存并停止发送，待关系重新建立后再恢复 |
+| 每日主动消息上限 | `40034145`（单用户每日 1000 条）、`40034146`（单群每日 1000 条） | 检查 `msg_id`、`event_id`、`msg_seq` 传递与重试逻辑，降低发送频率或改用被动回复 |
+| 用户拒收主动消息 | `40054013`（`USER_REJECTED_ERR_CODES`）、`40034102`、`40034035` | 停止向该用户推送主动消息 |
+| 群主动消息开关未启用 | `40034105`（`PROACTIVE_DISABLED_ERR_CODES`） | 等待群主或管理员启用主动消息开关，或改用被动回复 |
+
+### 被动回复回退代码
+
+以下 10 个错误代码会触发被动回复回退为主动消息。 <DocHint label="回退规则" kind="rule" text="回退仅执行 1 次，若消息本身为主动消息则直接向上抛出异常。\n`ReplyLimiter` 仅在消息以被动回复送达时计入被动回复次数，回退为主动消息发送成功时不计入。" />
+
+| 错误代码 | 含义 |
 | --- | --- |
-| `ApiClient` | 负责 HTTP 层通用重试，涵盖幂等方法重试、`401` 与 `40011027` 单次刷新令牌，以及 `429` 或 `50000000`–`59999999` 带抖动退避 |
-| `MessageSendPolicy` | 负责消息发送业务层的 `err_code` 分类处置、相同 `(msg_id, msg_seq)` 幂等重发与发送总时长上限控制 |
-
-## 消息撤回异常分类
-
-调用 `client.recall_message()`、`client.api.recall_group_message()` 或 `client.api.recall_c2c_message()` 时，以下 `5` 个错误代码会映射为 `MessageRecallError` 的具体子类：
-
-| 错误代码 | 异常类 | `reason` 属性 | 含义 |
-| --- | --- | --- | --- |
-| `40062003` | `RecallPermissionDeniedError` | `"permission_denied"` | 无权撤回该消息 |
-| `40064004` | `RecallWindowExpiredError` | `"window_expired"` | 已超出 `2` 分钟撤回时限 |
-| `40064009` | `MessageRecalledByOtherError` | `"recalled_by_other"` | 消息已被其他成员撤回 |
-| `40064010` | `MessageAlreadyRecalledError` | `"already_recalled_by_bot"` | 消息已被机器人自身撤回 |
-| `50065001` | `RecallRetryableError` | `"retry_later"` | 平台短时失败，可稍后重试 |
-
-说明：
-
-- 上述子类均继承自 `MessageRecallError(ApiError)`，保留 `code`、`trace_id`、`method`、`url` 等字段，并将原始 `ApiError` 保存在 `original_error` 属性与 `__cause__` 中。
-- 其余未收录错误代码保持原始 `ApiError` 抛出。捕获撤回异常时，请将具体子类放在 `ApiError` 之前。
+| `304103` | 消息 ID 已过期，无法回复 |
+| `304026` | 回复的消息 ID 错误 |
+| `304027` | 回复的消息已过期 |
+| `304028` | 非提及当前用户的消息禁止回复 |
+| `40034005` | 回复消息的 `msg_id` 已过期 |
+| `40034024` | 请求参数 `msg_id` 无效或越权 |
+| `40034025` | 请求参数 `event_id` 无效 |
+| `40034026` | 请求参数 `event_id` 已过期 |
+| `40034027` | 该事件不支持回复消息 |
+| `40034128` | 被动回复时间或次数超过上限 |
 
 ## 下一步
 
 - [日志配置](logging.md)
-- [频率限制与排队](rate-limits.md)
+- [频率限制](rate-limits.md)
 - [独立 HTTP 客户端](http-client.md)

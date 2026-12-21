@@ -1,10 +1,12 @@
 # 接收消息
 
-本文介绍如何通过统一消息回调接收单聊、群聊与频道消息，以及如何按需订阅 `Intents` 事件与使用经典回调。
+本文介绍如何通过统一消息回调、`Intents` 订阅与其他回调入口接收开放平台事件。
 
-## 使用 `on_message` 接收统一消息
+## 统一消息回调
 
-重写 `Client.on_message(self, message)` 即可用同一套代码接收单聊（C2C）、群聊、频道与频道私聊（DM）消息：
+重写 `Client.on_message(self, message)` 即可用同一套代码接收单聊（C2C）、群聊、频道与频道私聊（DM）消息。 <DocHint label="覆盖事件" kind="detail" text="统一涵盖 `C2C_MESSAGE_CREATE`、`GROUP_AT_MESSAGE_CREATE`、`GROUP_MESSAGE_CREATE`、`AT_MESSAGE_CREATE`、`MESSAGE_CREATE` 与 `DIRECT_MESSAGE_CREATE` 6 类事件。" />
+
+示例：
 
 ```python
 import botpy
@@ -20,96 +22,101 @@ class MyClient(botpy.Client):
 client = MyClient(intents=botpy.Intents(public_messages=True))
 ```
 
-说明：
+`InboundMessage` 常用字段如下：
 
-- `on_message` 统一涵盖 `C2C_MESSAGE_CREATE`、`GROUP_AT_MESSAGE_CREATE`、`GROUP_MESSAGE_CREATE`、`AT_MESSAGE_CREATE`、`MESSAGE_CREATE` 与 `DIRECT_MESSAGE_CREATE` 6 类消息事件。
-- `InboundMessage` 包含以下常用字段：
-  - `id`、`content`、`event_type`、`timestamp`、`event_id`：消息基本标识与正文内容。
-  - `reply_target`：`ReplyTarget` 实例，包含 `scope`（`"c2c"`、`"group"`、`"channel"` 或 `"dm"`）、`target_id`、`message_id` 与 `event_id`。
-  - `author_id`、`author_name`、`author_avatar`、`author_union_openid`、`author_is_bot`：消息发送者信息。
-  - `attachments`：`InboundAttachment` 列表，提供 `url`、`filename`、`content_type`、`size`、`width`、`height`、`voice_wav_url` 与 `asr_refer_text`。
-  - `message_type`、`ark_type`、`ark_data`、`msg_elements`、`metadata`、`raw`：消息类型编号、结构化卡片与原始事件数据。
+| 字段 | 说明 |
+| --- | --- |
+| `id`、`content`、`event_type`、`timestamp`、`event_id` | 消息基本标识、正文内容与事件元信息 |
+| `reply_target` | `ReplyTarget` 实例，用于沿原会话回复 <DocHint label="内部字段" kind="detail" text="包含 `scope`（`'c2c'`、`'group'`、`'channel'` 或 `'dm'`）、`target_id`、`message_id` 与 `event_id`。" /> |
+| `author_id`、`author_name`、`author_avatar`、`author_union_openid`、`author_is_bot` | 发送者标识、昵称、头像与机器人标记 |
+| `attachments` | `InboundAttachment` 列表 <DocHint label="附件字段" kind="detail" text="提供 `url`、`filename`、`content_type`、`size`、`width`、`height`、`voice_wav_url` 与 `asr_refer_text`。" /> |
+| `message_type`、`ark_type`、`ark_data`、`msg_elements`、`metadata`、`raw` | 消息类型编号、结构化卡片与原始事件数据 |
 
-## 使用 `Intents` 按需订阅事件
+## 订阅事件
 
-在构造 `Client` 时传入 `botpy.Intents`，仅订阅业务需要的事件集合。
-
-按需传入关键字参数：
+构造 `Client` 时通过 `botpy.Intents` 按需订阅业务所需的事件集合，也可使用预设方法快捷构造。示例：
 
 ```python
 import botpy
 
+# 按需订阅指定事件集合
 intents = botpy.Intents(
     public_messages=True,
     public_guild_messages=True,
     direct_message=True,
     interaction=True,
 )
-```
 
-也可以使用预设快捷方法构造：
-
-```python
-# 订阅全部公域事件（不包含私域 guild_messages 与 forums）
-intents = botpy.Intents.default()
-
-# 订阅全部事件（包含私域事件）
-intents = botpy.Intents.all()
-
-# 从空集合逐项启用
-intents = botpy.Intents.none()
-intents.public_messages = True
-intents.group_member_event = True
+# 使用预设快捷方法构造全部公域事件、全部事件或空集合
+default_intents = botpy.Intents.default()
+all_intents = botpy.Intents.all()
+empty_intents = botpy.Intents.none()
+empty_intents.public_messages = True
+empty_intents.group_member_event = True
 ```
 
 `Intents` 支持的全部标志位如下：
 
-| 参数名称 | 位值 | 覆盖事件范围 | 权限要求 |
+| 参数名 | 位值 | 覆盖事件范围 | 权限要求 |
 | --- | --- | --- | --- |
-| `guilds` | `1 << 0` | 频道与子频道变更事件 | 公域 |
-| `guild_members` | `1 << 1` | 频道成员加入、资料变更与移除事件 | 公域 |
-| `guild_messages` | `1 << 9` | 频道内全部消息与消息删除事件 | 仅私域机器人 |
-| `guild_message_reactions` | `1 << 10` | 频道消息表情表态增删事件 | 公域 |
-| `direct_message` | `1 << 12` | 频道私聊（DM）消息与删除事件 | 公域 |
-| `open_forum_event` | `1 << 18` | 开放论坛主题、帖子与评论事件 | 公域 |
+| `guilds` | `1 << 0` | 频道、子频道变更事件 | 公域 |
+| `guild_members` | `1 << 1` | 频道成员加入、资料变更、移除事件 | 公域 |
+| `guild_messages` | `1 << 9` | 频道内全部消息、消息删除事件 | 仅私域机器人 |
+| `guild_message_reactions` | `1 << 10` | 频道消息表情表态添加与删除事件 | 公域 |
+| `direct_message` | `1 << 12` | 频道私聊（DM）消息、删除事件 | 公域 |
+| `open_forum_event` | `1 << 18` | 开放论坛主题、帖子、评论事件 | 公域 |
 | `audio_or_live_channel_member` | `1 << 19` | 音视频或直播子频道成员进出事件 | 公域 |
-| `group_member_event` | `1 << 24` | 群成员加入与移除事件 | 公域 |
-| `public_messages` | `1 << 25` | 群聊、单聊消息及群与好友管理事件 | 公域 |
+| `group_member_event` | `1 << 24` | 群成员加入、移除事件 | 公域 |
+| `public_messages` | `1 << 25` | 群聊消息、单聊消息、群管理事件、好友管理事件 | 公域 |
 | `interaction` | `1 << 26` | 按钮点击等互动事件 | 公域 |
-| `message_audit` | `1 << 27` | 频道消息审核通过与拒绝事件 | 公域 |
-| `forums` | `1 << 28` | 私域论坛主题、帖子、评论与审核事件 | 仅私域机器人 |
-| `audio_action` | `1 << 29` | 语音子频道播放与上下麦事件 | 公域 |
-| `public_guild_messages` | `1 << 30` | 频道公域 @ 消息与公域消息删除事件 | 公域 |
+| `message_audit` | `1 << 27` | 频道消息审核通过、拒绝事件 | 公域 |
+| `forums` | `1 << 28` | 私域论坛主题、帖子、评论、审核事件 | 仅私域机器人 |
+| `audio_action` | `1 << 29` | 语音子频道播放、上下麦事件 | 公域 |
+| `public_guild_messages` | `1 << 30` | 频道公域提及消息、公域消息删除事件 | 公域 |
 
-## 使用 `on_message_context` 与其他统一回调
+## 其他回调入口
 
-需要读取中间件写入的上下文状态时，可以重写 `on_message_context(self, context)`。该方法是中间件管线的终点，默认实现会调用 `await self.on_message(context.message)`：
+除 `on_message()` 外，可按业务场景重写以下回调入口：
+
+| 回调方法 | 适用场景 | 接收参数 |
+| --- | --- | --- |
+| `on_message_context(context)` | 读取中间件写入的状态，作为管线终点 | `MiddlewareContext` <DocHint label="默认实现" kind="detail" text="默认直接调用 `await self.on_message(context.message)`，注册方式参见[中间件管线](../middleware/pipeline.md)。" /> |
+| `on_raw_event(event)` | 处理尚未单独封装的新平台事件 | `RawEvent` <DocHint label="常用字段" kind="detail" text="提供 `event_type`、`sequence`、`event_id` 与原始事件数据。" /> |
+| `on_ready()` / `on_resumed()` / `on_error()` | 监听就绪、会话恢复与未捕获异常 | 无参数 / 异常上下文 <DocHint label="触发时机" kind="detail" text="`on_ready()` 在网关分片就绪或 Webhook 服务启动完成时触发。\n`on_resumed()` 在 WebSocket 会话恢复完成时触发。\n`on_error(event_method, *args, **kwargs)` 默认输出异常堆栈。" /> |
+| `on_group_at_message_create` 等经典回调 | 按场景拆分处理逻辑 | `GroupMessage`、`C2CMessage` 等 <DocHint label="完整清单" kind="detail" text="全部经典回调参见[经典事件回调速查](../reference/event-callbacks.md)。" /> |
+
+### 中间件上下文
+
+需要读取中间件写入的上下文状态时，可重写 `on_message_context(self, context)`。示例：
 
 ```python
 import botpy
 from botpy.middleware import MiddlewareContext
-from botpy.protocol import RawEvent
 
 
 class MyClient(botpy.Client):
     async def on_message_context(self, context: MiddlewareContext):
         msg = context.message
         await self.send_text(msg.reply_target, f"场景 {msg.reply_target.scope}：{msg.content}")
+```
 
+### 原始事件
+
+需要处理尚未单独封装的新平台事件时，可重写 `on_raw_event(self, event)`。示例：
+
+```python
+import botpy
+from botpy.protocol import RawEvent
+
+
+class MyClient(botpy.Client):
     async def on_raw_event(self, event: RawEvent):
         print(event.event_type, event.sequence, event.event_id)
 ```
 
-说明：
+### 经典分场景回调
 
-- `on_ready()` 在网关分片就绪或 Webhook 服务启动完成时触发，`on_resumed()` 在 WebSocket 会话恢复完成时触发。
-- `on_error(event_method, *args, **kwargs)` 在事件回调抛出未捕获异常时触发，默认打印异常堆栈。
-- `on_raw_event(event)` 接收全部原始 Dispatch 事件，适用于处理 SDK 尚未单独封装的新平台事件。
-- 中间件注册与上下文状态用法参见[中间件管线](../middleware/pipeline.md)。
-
-## 经典分场景回调
-
-若希望按场景拆分处理逻辑，也可以重写经典事件回调（例如 `on_group_at_message_create` 与 `on_c2c_message_create`）：
+按场景拆分处理逻辑时，可直接重写经典事件回调。示例：
 
 ```python
 import botpy
@@ -124,14 +131,10 @@ class MyClient(botpy.Client):
         await message.reply(content=f"单聊消息：{message.content}")
 ```
 
-说明：
-
-- `GroupMessage`、`C2CMessage`、`Message` 与 `DirectMessage` 均支持类方法 `from_inbound(api, message, *, sender=None)` 从 `InboundMessage` 构造兼容视图。
-- `GroupMessage` 与 `C2CMessage` 提供 `message_type`、`ark_data`、`msg_elements`、`ark_type`（最大递归层级为 `32` 层）与 `message_scene` 字段。
-- 全部经典 `on_*` 回调名称与参数类型参见[经典事件回调速查](../reference/event-callbacks.md)。
+`GroupMessage`、`C2CMessage`、`Message` 与 `DirectMessage` 均支持类方法 `from_inbound(api, message, *, sender=None)` 从 `InboundMessage` 构造兼容视图。 <DocHint label="扩展字段" kind="detail" text="`GroupMessage` 与 `C2CMessage` 提供 `message_type`、`ark_data`、`msg_elements`、`ark_type` 与 `message_scene`。\n`ark_type` 解析的最大递归层级为 32 层。" />
 
 ## 下一步
 
-- [发送消息](sending-messages.md)：学习回复消息、主动发送、Markdown 与被动回复限制。
-- [中间件管线](../middleware/pipeline.md)：在收到消息前插入过滤、命令路由与频率限制。
-- [经典事件回调速查](../reference/event-callbacks.md)：查阅全部事件回调名称与参数类型。
+- [发送消息](sending-messages.md)：学习回复消息、主动发送、消息撤回。
+- [中间件管线](../middleware/pipeline.md)：在收到消息前插入过滤、命令路由等处理步骤。
+- [经典事件回调速查](../reference/event-callbacks.md)：查阅全部经典事件回调的参数类型。

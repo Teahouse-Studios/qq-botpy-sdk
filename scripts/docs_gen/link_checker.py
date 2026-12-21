@@ -5,15 +5,15 @@
 
 from __future__ import annotations
 
-import re
-from collections.abc import Collection, Sequence
+import json
+from collections.abc import Collection, Mapping, Sequence
 from pathlib import PurePosixPath
 from urllib.parse import unquote
 
-from .markdown import FENCE_PATTERN, INLINE_CODE_SPLIT, LINK_PATTERN, SCHEME_PATTERN, dest_to_route
+from .markdown import SCHEME_PATTERN, dest_to_route, extract_markdown_links
 from .models import LinkIssue, RenderedPage
 
-_HREF_PATTERN = re.compile(r'\bhref="([^"]+)"')
+_HOME_LINK_KEYS = frozenset({"href", "image", "logo"})
 
 
 def validate_pages(
@@ -23,7 +23,7 @@ def validate_pages(
     base: str = "/",
     check_anchors: bool = True,
 ) -> list[LinkIssue]:
-    """校验一组已渲染页面中的所有站内路由、静态资源与锚点链接。
+    """校验一组已渲染页面中的所有站内路由、静态资源、首页元数据链接与锚点。
 
     :param pages: 站点全部已渲染页面列表。
     :param asset_paths: 站点 ``public/`` 下的有效静态资源路径集合（例如 ``/logo.svg``）。
@@ -38,43 +38,73 @@ def validate_pages(
 
     issues: list[LinkIssue] = []
     for page in pages:
-        in_fence = False
-        for lineno, line in enumerate(page.content.splitlines(), start=1):
-            if FENCE_PATTERN.match(line):
-                in_fence = not in_fence
-                continue
-            if in_fence:
-                continue
-            parts = INLINE_CODE_SPLIT.split(line)
-            for seg_index in range(0, len(parts), 2):
-                segment = parts[seg_index]
-                for match in LINK_PATTERN.finditer(segment):
-                    target = match.group("target")
-                    reason = _check_target(
-                        target,
-                        page,
-                        headings_by_route,
-                        normalized_assets,
-                        base,
-                        strip_base=False,
-                        check_anchors=check_anchors,
-                    )
-                    if reason:
-                        issues.append(LinkIssue(page_rel=page.dest_rel, lineno=lineno, target=target, reason=reason))
-                for match in _HREF_PATTERN.finditer(segment):
-                    target = match.group(1)
-                    reason = _check_target(
-                        target,
-                        page,
-                        headings_by_route,
-                        normalized_assets,
-                        base,
-                        strip_base=True,
-                        check_anchors=check_anchors,
-                    )
-                    if reason:
-                        issues.append(LinkIssue(page_rel=page.dest_rel, lineno=lineno, target=target, reason=reason))
+        lines = page.content.splitlines(keepends=True)
+        body_start_index = 0
+        if lines and lines[0].strip() == "---":
+            for index in range(1, len(lines)):
+                stripped = lines[index].strip()
+                if stripped == "---":
+                    body_start_index = index + 1
+                    break
+                if stripped.startswith("home:"):
+                    for target in _extract_home_frontmatter_targets(stripped[len("home:") :].strip()):
+                        reason = _check_target(
+                            target,
+                            page,
+                            headings_by_route,
+                            normalized_assets,
+                            base,
+                            strip_base=False,
+                            check_anchors=check_anchors,
+                        )
+                        if reason:
+                            issues.append(
+                                LinkIssue(page_rel=page.dest_rel, lineno=index + 1, target=target, reason=reason)
+                            )
+
+        body = "".join(lines[body_start_index:])
+        for lineno, target, is_html_href in extract_markdown_links(body, start_lineno=body_start_index + 1):
+            reason = _check_target(
+                target,
+                page,
+                headings_by_route,
+                normalized_assets,
+                base,
+                strip_base=is_html_href,
+                check_anchors=check_anchors,
+            )
+            if reason:
+                issues.append(LinkIssue(page_rel=page.dest_rel, lineno=lineno, target=target, reason=reason))
     return issues
+
+
+def _extract_home_frontmatter_targets(raw_value: str) -> list[str]:
+    if not raw_value:
+        return []
+    try:
+        parsed = json.loads(raw_value)
+    except ValueError:
+        return []
+    if isinstance(parsed, str):
+        try:
+            parsed = json.loads(parsed)
+        except ValueError:
+            return []
+    targets: list[str] = []
+    _walk_home_targets(parsed, targets)
+    return targets
+
+
+def _walk_home_targets(node: object, targets: list[str]) -> None:
+    if isinstance(node, Mapping):
+        for key, value in node.items():
+            if key in _HOME_LINK_KEYS and isinstance(value, str) and value.strip():
+                targets.append(value.strip())
+            else:
+                _walk_home_targets(value, targets)
+    elif isinstance(node, list):
+        for item in node:
+            _walk_home_targets(item, targets)
 
 
 def _normalize_route(route: str) -> str:

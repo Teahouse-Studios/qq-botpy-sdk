@@ -41,41 +41,58 @@ def normalize_base(base: str | None) -> str:
 def default_site_config() -> SiteConfig:
     """返回 ``qq-botpy-sdk`` 默认的声明式站点配置。
 
-    :return: 包含分类、页面映射、API 分节与排除规则的站点配置对象。
+    :return: 包含分类、页面映射、API 领域分组与排除规则的站点配置对象。
     """
+    api_sections = (
+        ApiSectionSpec("core", "核心客户端", "机器人客户端入口、平台接口及事件对象"),
+        ApiSectionSpec("protocol", "协议层", "HTTP 通信、网关传输及协议错误处理"),
+        ApiSectionSpec("middleware", "中间件", "消息中间件管线、内置策略及命令路由"),
+        ApiSectionSpec("storage", "持久化存储", "异步键值存储接口及内置存储后端"),
+        ApiSectionSpec("ext", "扩展工具", "定时任务、命令装饰器及常用辅助函数"),
+        ApiSectionSpec("types", "类型定义", "开放平台消息、频道及网关数据结构"),
+    )
+    api_sidebar_groups = tuple(
+        SidebarGroupSpec(key=section.key, text=section.title, collapsed=True) for section in api_sections
+    )
     return SiteConfig(
         title="qq-botpy-sdk",
-        description="基于 QQ 机器人开放平台的异步 Python SDK 与机器人开发框架",
+        description="面向 QQ 机器人开放平台的异步 Python SDK",
         lang="zh-CN",
         default_base=DEFAULT_BASE,
         repository_url=DEFAULT_REPO_URL,
         seed_color=DEFAULT_SEED_COLOR,
-        footer_message="基于 QQ 机器人开放平台的异步 Python SDK 与机器人开发框架，由 Teahouse Studios 社区维护。",
+        footer_message="面向 QQ 机器人开放平台的异步 Python SDK，由 Teahouse Studios 社区维护。",
         footer_copyright="MIT License · Teahouse Studios",
         categories=(
             CategorySpec(key="getting-started", text="起步", icon="rocket_launch"),
             CategorySpec(
                 key="messaging",
-                text="消息与媒体",
+                text="消息收发",
                 icon="chat",
                 groups=(
-                    SidebarGroupSpec(key="messaging", text="消息与交互"),
+                    SidebarGroupSpec(key="messaging", text="消息处理"),
                     SidebarGroupSpec(key="media", text="媒体处理"),
                 ),
             ),
             CategorySpec(
                 key="framework",
-                text="框架与能力",
+                text="功能扩展",
                 icon="widgets",
                 groups=(
                     SidebarGroupSpec(key="middleware", text="中间件"),
                     SidebarGroupSpec(key="storage", text="持久化存储"),
-                    SidebarGroupSpec(key="features", text="平台能力"),
+                    SidebarGroupSpec(key="features", text="平台功能"),
                 ),
             ),
             CategorySpec(key="production", text="生产部署", icon="shield"),
-            CategorySpec(key="api", text="API 参考", icon="code"),
-            CategorySpec(key="reference", text="参考与迁移", icon="menu_book"),
+            CategorySpec(
+                key="api",
+                text="API 参考",
+                icon="code",
+                groups=api_sidebar_groups,
+                collapsed=True,
+            ),
+            CategorySpec(key="reference", text="参考资料", icon="menu_book"),
         ),
         curated_pages=(
             PageSpec("docs/getting-started/installation.md", "getting-started/installation.md", "getting-started"),
@@ -125,16 +142,7 @@ def default_site_config() -> SiteConfig:
             PageSpec("docs/reference/local-testing.md", "reference/local-testing.md", "reference"),
             PageSpec("examples/README.md", "reference/examples.md", "reference", title_override="示例目录"),
         ),
-        api_sections=(
-            ApiSectionSpec("core", "核心客户端与模型", "核心入口、客户端、鉴权、事件对象与日志接口"),
-            ApiSectionSpec(
-                "protocol", "协议与传输层", "HTTP 客户端、频率限制、重连策略、媒体上传、流式回复与 Webhook 传输"
-            ),
-            ApiSectionSpec("middleware", "中间件管线", "统一消息中间件抽象、内置策略中间件与命令路由"),
-            ApiSectionSpec("storage", "持久化存储", "异步键值存储协议、文件后端与会话历史适配器"),
-            ApiSectionSpec("ext", "扩展工具", "定时任务、颜色转换、命令装饰器与 YAML 读取辅助模块"),
-            ApiSectionSpec("types", "类型定义", "开放平台消息、频道、表情、日程与网关数据结构定义"),
-        ),
+        api_sections=api_sections,
         excluded_doc_filenames=EXCLUDED_DOC_FILENAMES,
         allowed_image_suffixes=ALLOWED_IMAGE_SUFFIXES,
         extra_docs_category="reference",

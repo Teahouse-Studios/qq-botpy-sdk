@@ -1,4 +1,4 @@
-"""仓库文档源与静态图片收集器。
+"""仓库文档源文件与静态图片收集器。
 
 依据 ``SiteConfig`` 声明的页面映射与排除清单收集正式 Markdown 文档与图片资源，
 明确排除非正式文件（例如审计报告、PDF 与临时文件）。
@@ -39,7 +39,7 @@ def discover_pages(repo_root: Path, site_config: SiteConfig) -> list[PageSpec]:
             if not entry.is_file():
                 continue
             rel_to_docs = entry.relative_to(docs_dir)
-            # 跳过构建工作目录（如 `_build`）与隐藏目录，避免收集临时构建产物。
+            # 跳过构建工作目录（例如 `_build`）与隐藏目录，避免收集临时构建产物。
             if any(part.startswith(("_", ".")) for part in rel_to_docs.parts):
                 continue
             rel_docs_posix = rel_to_docs.as_posix()
@@ -72,7 +72,7 @@ def collect_doc_images(repo_root: Path, site_config: SiteConfig) -> list[AssetFi
         if not path.is_file() or path.suffix.lower() not in site_config.allowed_image_suffixes:
             continue
         rel = path.relative_to(docs_dir)
-        # 跳过构建工作目录（如 `_build`）与隐藏目录，避免将临时产物再次收集为资源。
+        # 跳过构建工作目录（例如 `_build`）与隐藏目录，避免将临时产物再次收集为资源。
         if any(part.startswith(("_", ".")) for part in rel.parts):
             continue
         assets.append(AssetFile(source_path=path.resolve(), public_rel=f"assets/{rel.as_posix()}"))
@@ -84,7 +84,7 @@ def collect_sources(repo_root: Path, site_config: SiteConfig) -> SourceCollectio
 
     :param repo_root: 仓库根目录。
     :param site_config: 声明式站点配置。
-    :return: 结构化文档源集合。
+    :return: 结构化文档源文件集合。
     """
     resolved_root = Path(repo_root).expanduser().resolve()
     readme_candidate = (resolved_root / "README.md").resolve()

@@ -1,19 +1,10 @@
 # QQ 频道接口
 
-本文介绍 `client.api`（`BotAPI`）封装的 QQ 频道（Guild）REST 接口，涵盖频道与子频道管理、消息收发、权限控制、日程、论坛、表情表态以及频道公告下线说明。
+本文介绍 `client.api`（`BotAPI`）封装的 QQ 频道接口，用于管理频道结构、收发子频道消息与调用互动扩展能力。
 
-## 适用范围与权限前提
+## 快速示例
 
-除单聊与群聊（`/v2/*`）接口外，`BotAPI` 完整保留了 QQ 频道相关接口（`/guilds/*`、`/channels/*`、`/dms/*` 与 `/users/@me/*`）。
-
-调用频道接口前请注意以下权限边界：
-
-- 部分查询接口（例如 `get_guild_members()`、`get_guild_role_members()` 与 `get_voice_members()`）以及全量消息、私域论坛事件（`Intents(guild_messages=True, forums=True)`）仅对私域机器人开放。
-- 发送子频道消息（`post_message()`）与频道私聊消息（`post_dms()`）要求机器人保持 WebSocket Gateway 在线，被动回复有效期为 5 分钟。子频道消息每秒最多 5 条，主动消息每个子频道每日限 20 条。频道私聊主动消息对单个用户每日限 2 条，全机器人每日累计限 200 条。
-
-## 常用频道、子频道与消息操作
-
-以下示例演示查询机器人加入的频道、读取子频道列表、发送与撤回子频道消息以及发起频道私聊：
+以下示例展示频道查询、子频道消息收发、撤回与频道私聊的基本调用方式：
 
 ```python
 guilds = await client.api.me_guilds(limit=20)
@@ -32,23 +23,38 @@ await client.api.post_dms(dms["guild_id"], content="频道私聊示例", msg_id=
 说明：
 
 - `me_guilds(guild_id=None, limit=100, desc=False)` 通过 `guild_id` 与 `desc` 控制前后翻页，`me()` 返回当前机器人自身信息。
-- `create_channel(guild_id, name, type, sub_type, **fields)` 接受 `ChannelType`、`ChannelSubType` 枚举及 `position`、`parent_id`、`private_type`、`private_user_ids`、`speak_permission`、`application_id` 等可选字段，并保留合法的 `0` 值。
-- 修改子频道 Markdown 或内联键盘消息使用 `patch_guild_message(channel_id, patch_msg_id, msg_id=None, event_id=None, markdown=None, keyboard=None)`，调用前需要向平台申请权限。
+- `create_channel(guild_id, name, type, sub_type, **fields)` 用于创建子频道，`patch_guild_message(...)` 用于修改子频道 Markdown 或内联键盘消息。 <DocHint label="可选字段" kind="detail" text="`create_channel()` 支持 `ChannelType`、`ChannelSubType` 枚举及 `position`、`parent_id`、`private_type`、`private_user_ids`、`speak_permission`、`application_id` 等字段，传入 `0` 时原样保留。\n`patch_guild_message(channel_id, patch_msg_id, msg_id=None, event_id=None, markdown=None, keyboard=None)` 需要先向平台申请权限。" />
 
-下表按领域汇总频道核心管理与消息接口：
+## 接口速查
+
+### 基础管理
 
 | 分类 | `client.api` 方法 |
 | --- | --- |
-| 频道与机器人 | `me()`、`me_guilds()`、`get_guild(guild_id)`、`get_ws_url()` |
+| 频道查询 | `me()`、`me_guilds()`、`get_guild(guild_id)`、`get_ws_url()` |
 | 子频道管理 | `get_channels(guild_id)`、`get_channel(channel_id)`、`create_channel()`、`update_channel(channel_id, **fields)`、`delete_channel(channel_id)` |
 | 身份组管理 | `get_guild_roles(guild_id)`、`create_guild_role(guild_id, **fields)`、`update_guild_role(guild_id, role_id, **fields)`、`delete_guild_role(guild_id, role_id)`、`create_guild_role_member(guild_id, role_id, user_id, channel_id=None)`、`delete_guild_role_member()` |
-| 成员管理 | `get_guild_member(guild_id, user_id)`、`get_guild_members(guild_id, after="0", limit=1)`、`get_guild_role_members(guild_id, role_id, start_index="0", limit=1)`、`get_delete_member(guild_id, user_id, add_blacklist=False, delete_history_msg_days=0)` |
+| 成员管理 | `get_guild_member(guild_id, user_id)`、`get_guild_members(guild_id, after="0", limit=1)`、`get_guild_role_members(guild_id, role_id, start_index="0", limit=1)`、`get_delete_member(guild_id, user_id, add_blacklist=False, delete_history_msg_days=0)` <DocHint label="私域权限" kind="limit" text="`get_guild_members()` 与 `get_guild_role_members()` 仅对私域机器人开放。" /> |
 | 禁止发言 | `mute_all(guild_id, mute_end_timestamp=None, mute_seconds=None)`、`cancel_mute_all(guild_id)`、`mute_member(guild_id, user_id, ...)`、`mute_multi_member(guild_id, user_ids, ...)`、`cancel_mute_multi_member(guild_id, user_ids)` |
-| 消息与私聊 | `get_message(channel_id, message_id)`、`post_message()`、`post_keyboard_message(channel_id, keyboard=None, markdown=None)`、`patch_guild_message()`、`recall_message(channel_id, message_id, hidetip=False)`、`create_dms(guild_id, user_id)`、`post_dms()` |
+| 子频道消息 | `get_message(channel_id, message_id)`、`post_message()`、`post_keyboard_message(channel_id, keyboard=None, markdown=None)`、`patch_guild_message()`、`recall_message(channel_id, message_id, hidetip=False)` |
+| 频道私聊 | `create_dms(guild_id, user_id)`、`post_dms()` |
 
-## 子频道权限与接口授权
+### 扩展能力
 
-修改成员或身份组在子频道中的权限时，使用 `botpy.Permission` 组合权限位：
+| 分类 | `client.api` 方法 | 关键说明 |
+| --- | --- | --- |
+| 接口授权 | `get_permissions(guild_id)`、`post_permission_demand(guild_id, channel_id, api_identify, desc)` | 查询已获授权列表或向频道管理员发起授权申请 |
+| 表情表态 | `put_reaction(...)`、`delete_reaction(...)`、`get_reaction_users(channel_id, message_id, emoji_type, emoji_id, cookie=None, limit=20)` | 添加、删除表态或分页查询表态成员 <DocHint label="参数说明" kind="detail" text="添加与删除均传入 `(channel_id, message_id, emoji_type, emoji_id)`。\n`emoji_type` 中 `1` 表示系统表情，`2` 表示 Emoji 表情。" /> |
+| 精华消息 | `put_pin(channel_id, message_id)`、`delete_pin(channel_id, message_id)`、`get_pins(channel_id)` | 管理子频道精华消息 <DocHint label="数量上限" kind="limit" text="每个子频道最多设置 20 条精华消息。\n`delete_pin()` 传入 `'all'` 可删除子频道内全部精华消息。" /> |
+| 日程管理 | `get_schedules(channel_id, since=None)`、`get_schedule(channel_id, schedule_id)`、`create_schedule(...)`、`update_schedule(...)`、`delete_schedule(channel_id, schedule_id)` | 查询与维护频道日程 <DocHint label="配额说明" kind="limit" text="省略 `since` 时返回当天日程，`create_schedule()` 参数为 `(channel_id, name, start_timestamp, end_timestamp, jump_channel_id, remind_type)`。\n创建、更新与删除操作需要频道管理员权限，单个管理员每日限 10 次，单个频道每日限 100 次。" /> |
+| 论坛帖子 | `get_threads(channel_id)`、`get_thread_detail(channel_id, thread_id)`、`post_thread(channel_id, title, content, format)`、`delete_thread(channel_id, thread_id)` | 查询、发表与删除论坛帖子 <DocHint label="正文格式" kind="detail" text="`format` 支持 4 种取值，分别为 `1`（普通文本）、`2`（HTML）、`3`（Markdown）与 `4`（JSON）。" /> |
+| 语音子频道 | `get_voice_members(channel_id)`、`update_audio(channel_id, audio_control)`、`on_microphone(channel_id)`、`off_microphone(channel_id)` | 查询在线成员、控制播放与上下麦 <DocHint label="权限要求" kind="limit" text="`get_voice_members()` 仅私域机器人可用。\n音频播放与上下麦接口仅对已申请权限的音频类机器人开放。" /> |
+
+## 子频道权限
+
+修改成员或身份组在子频道中的权限时，使用 `botpy.Permission` 组合权限位。
+
+示例：
 
 ```python
 from botpy import Permission
@@ -60,45 +66,26 @@ await client.api.update_channel_role_permissions(channel_id, role_id, remove=Per
 
 说明：
 
-- `Permission` 支持 `view_permission`（`1 << 0`，查看权限）、`manager_permission`（`1 << 1`，管理权限）、`speak_permission`（`1 << 2`，发言权限）与 `live_permission`（`1 << 3`，直播权限，仅适用于直播子频道）4 个标志位。
+- `Permission` 支持 4 个标志位，分别为 `view_permission`（`1 << 0`，查看）、`manager_permission`（`1 << 1`，管理）、`speak_permission`（`1 << 2`，发言）与 `live_permission`（`1 << 3`，直播，仅适用于直播子频道）。
 - 查询子频道权限使用 `get_channel_user_permissions(channel_id, user_id)` 与 `get_channel_role_permissions(channel_id, role_id)`。
-- 查询机器人在频道内已获得的接口权限使用 `get_permissions(guild_id)`，向频道管理员发起接口权限授权申请使用 `post_permission_demand(guild_id, channel_id, api_identify, desc)`。
 
-## 表情表态、精华消息、日程、论坛与语音控制
+## 配额限制
 
-以下按功能列出频道场景的其他业务接口：
+`BotAPI` 完整封装了频道相关路径（`/guilds/*`、`/channels/*`、`/dms/*`、`/users/@me/*`），调用前请注意以下权限与频率配额：
 
-### 表情表态与精华消息
+- **私域限制**：成员列表、语音在线成员以及全量消息、私域论坛事件（`Intents(guild_messages=True, forums=True)`）仅对私域机器人开放。
+- **在线与被动回复**：发送子频道消息（`post_message()`）与频道私聊消息（`post_dms()`）要求机器人保持 WebSocket 网关在线，被动回复有效期为 5 分钟。
+- **子频道消息配额**：每秒最多发送 5 条，主动消息每个子频道每日限 20 条。
+- **频道私聊配额**：主动消息对单个用户每日限 2 条，全机器人每日累计限 200 条。
 
-- 表情表态：`put_reaction(channel_id, message_id, emoji_type, emoji_id)` 添加表态，`delete_reaction(...)` 删除表态，`get_reaction_users(..., cookie=None, limit=20)` 分页获取表态成员。`emoji_type` 中 `1` 表示系统表情，`2` 表示 Emoji 表情。
-- 精华消息：`put_pin(channel_id, message_id)` 添加精华，`delete_pin(channel_id, message_id)` 移除精华（传入 `"all"` 删除子频道内全部精华消息），`get_pins(channel_id)` 查询全部精华消息。每个子频道最多设置 20 条精华消息。
+<NoticeBox type="warning">
 
-### 日程管理
+平台已下线频道公告接口（`POST /guilds/{guild_id}/announces` 与 `DELETE /guilds/{guild_id}/announces/{message_id}`）。 <DocHint label="遗留方法" kind="limit" text="SDK 仅保留 `create_announce(guild_id, channel_id, message_id)`、`create_recommend_announce(guild_id, announces_type, recommend_channels)` 与 `delete_announce(guild_id, message_id='all')` 以维持兼容，调用时会发出 `DeprecationWarning`。" />
 
-- 查询日程：`get_schedules(channel_id, since=None)` 获取日程列表（省略 `since` 时返回当天日程），`get_schedule(channel_id, schedule_id)` 获取单条日程详情。
-- 变更日程：`create_schedule(channel_id, name, start_timestamp, end_timestamp, jump_channel_id, remind_type)`、`update_schedule(channel_id, schedule_id, ...)` 与 `delete_schedule(channel_id, schedule_id)`。创建与修改要求机器人具备频道管理员权限，单个管理员每日限 10 次、单个频道每日限 100 次。
+</NoticeBox>
 
-### 论坛帖子
+## 下一步
 
-- 帖子查询：`get_threads(channel_id)` 获取帖子列表，`get_thread_detail(channel_id, thread_id)` 获取帖子详情。
-- 帖子发布与删除：`post_thread(channel_id, title, content, format)` 发布帖子，`delete_thread(channel_id, thread_id)` 删除帖子。`format` 取值分别为 `1`（普通文本）、`2`（HTML）、`3`（Markdown）与 `4`（JSON）。
-
-### 语音子频道控制
-
-- 成员查询与麦控：`get_voice_members(channel_id)` 获取语音子频道在线成员列表（仅私域机器人可用），`update_audio(channel_id, audio_control)` 控制音频播放，`on_microphone(channel_id)` 与 `off_microphone(channel_id)` 控制机器人上麦或下麦（仅音频类机器人申请权限后可用）。
-
-## 频道公告下线说明
-
-平台已下线 `POST /guilds/{guild_id}/announces` 与 `DELETE /guilds/{guild_id}/announces/{message_id}` 频道公告接口。
-
-以下 3 个方法仅保留历史定义以维持兼容，调用时会发出 `DeprecationWarning`：
-
-- `create_announce(guild_id, channel_id, message_id)`
-- `create_recommend_announce(guild_id, announces_type, recommend_channels)`
-- `delete_announce(guild_id, message_id="all")`
-
-## 相关
-
-- [全部事件回调速查](../reference/event-callbacks.md)：查看频道、子频道、论坛与表情表态相关事件回调。
-- [扩展工具](../reference/extensions.md)：了解 `botpy.ext` 提供的子频道跳转转义与身份组颜色转换工具。
-- [发送消息](../messaging/sending-messages.md)：了解统一发送方法与被动回复限制。
+- [事件回调速查](../reference/event-callbacks.md)：查看频道、子频道、论坛和表情表态相关事件回调。
+- [扩展工具](../reference/extensions.md)：了解 `botpy.ext` 提供的子频道跳转转义和身份组颜色转换工具。
+- [发送消息](../messaging/sending-messages.md)：了解统一发送方法和被动回复限制。

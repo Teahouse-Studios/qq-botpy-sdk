@@ -1,6 +1,6 @@
-"""Node 工具链管理与 VitePress 静态构建执行模块。
+"""Node 工具链管理与 VitePress 构建、预览执行模块。
 
-负责检查 Node 版本、安装或复用 ``node_modules``，以及通过子进程运行 VitePress 构建。
+负责检查 Node 版本、安装或复用 ``node_modules``，以及通过子进程运行 VitePress 构建、开发与预览服务。
 """
 
 from __future__ import annotations
@@ -12,15 +12,21 @@ import re
 import shutil
 import stat
 import subprocess
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 
+from .config import normalize_base
 from .models import DocsGenerationError, GenerationSummary, SiteConfig, ThemeSpec
 from .pipeline import generate_site
 from .vitepress import load_theme_spec
 
 TOOLCHAIN_STAMP_NAME = ".docs-toolchain.json"
 VITEPRESS_BIN_RELATIVE = Path("node_modules") / "vitepress" / "bin" / "vitepress.js"
+DEFAULT_DEV_HOST = "127.0.0.1"
+DEFAULT_DEV_PORT = 5173
+DEFAULT_PREVIEW_HOST = "127.0.0.1"
+DEFAULT_PREVIEW_PORT = 4173
 _NODE_MAJOR_PATTERN = re.compile(r"(\d+)")
 
 CommandRunner = Callable[[Sequence[str], Path | None], subprocess.CompletedProcess[str]]
@@ -181,6 +187,261 @@ def build_site(
     )
     run_vitepress_build(vp_bin, resolved_src, resolved_out, resolved_work, runner=runner)
     return summary, resolved_out
+
+
+def run_vitepress_dev(
+    vp_bin: Path,
+    src_dir: Path,
+    work_dir: Path,
+    *,
+    host: str = DEFAULT_DEV_HOST,
+    port: int = DEFAULT_DEV_PORT,
+    runner: CommandRunner | None = None,
+) -> int:
+    """启动 VitePress 热更新开发服务器并等待进程退出。
+
+    :param vp_bin: VitePress 入口脚本路径。
+    :param src_dir: 站点源码目录。
+    :param work_dir: 构建工作目录。
+    :param host: 开发服务器监听主机地址。
+    :param port: 开发服务器监听端口。
+    :param runner: 可选子进程执行器。
+    :return: 子进程退出码，收到键盘中断时返回 0。
+    """
+    resolved_src = Path(src_dir).expanduser().resolve()
+    resolved_work = Path(work_dir).expanduser().resolve()
+    node_bin = shutil.which("node") or "node"
+    cmd = [node_bin, str(vp_bin), "dev", str(resolved_src), "--host", host, "--port", str(port)]
+    execute = runner or _run_inherited
+    try:
+        proc = execute(cmd, resolved_work)
+    except KeyboardInterrupt:
+        return 0
+    return proc.returncode
+
+
+def run_vitepress_preview(
+    vp_bin: Path,
+    src_dir: Path,
+    out_dir: Path,
+    work_dir: Path,
+    *,
+    host: str = DEFAULT_PREVIEW_HOST,
+    port: int = DEFAULT_PREVIEW_PORT,
+    base: str | None = None,
+    runner: CommandRunner | None = None,
+) -> int:
+    """校验静态首页产物后启动 VitePress 预览服务。
+
+    VitePress ``preview`` 仅接受源码根目录、``--port`` 与 ``--base``，并读取 ``<src_dir>/.vitepress/dist``。
+    该函数会在运行期间将 ``<src_dir>/.vitepress/dist`` 临时链接至 ``out_dir``。
+
+    :param vp_bin: VitePress 入口脚本路径。
+    :param src_dir: 站点源码目录。
+    :param out_dir: 静态 HTML 产物目录。
+    :param work_dir: 构建工作目录。
+    :param host: 保留用于接口对称与访问地址展示的主机名参数。
+    :param port: 预览服务监听端口。
+    :param base: 可选站点基础路径覆盖值，省略时使用站点配置中的基础路径。
+    :param runner: 可选子进程执行器。
+    :return: 子进程退出码，收到键盘中断时返回 0。
+    :raises DocsGenerationError: 缺少首页产物，或无法建立预览目录符号链接。
+    """
+    del host
+    resolved_src = Path(src_dir).expanduser().resolve()
+    resolved_out = Path(out_dir).expanduser().resolve()
+    resolved_work = Path(work_dir).expanduser().resolve()
+    index_path = resolved_out / "index.html"
+    if not index_path.is_file():
+        raise DocsGenerationError(f"缺少静态站点首页产物，请先构建站点：{index_path}")
+
+    node_bin = shutil.which("node") or "node"
+    cmd = [node_bin, str(vp_bin), "preview", str(resolved_src), "--port", str(port)]
+    if base is not None:
+        cmd.extend(["--base", normalize_base(base)])
+    execute = runner or _run_inherited
+    with _temporary_preview_dist(resolved_src, resolved_out):
+        try:
+            proc = execute(cmd, resolved_work)
+        except KeyboardInterrupt:
+            return 0
+    return proc.returncode
+
+
+def dev_site(
+    repo_root: Path,
+    theme_root: Path,
+    work_dir: Path,
+    *,
+    src_dir: Path | None = None,
+    base: str = "/",
+    host: str = DEFAULT_DEV_HOST,
+    port: int = DEFAULT_DEV_PORT,
+    site_config: SiteConfig | None = None,
+    offline: bool = False,
+    node_modules_dir: Path | None = None,
+    runner: CommandRunner | None = None,
+) -> tuple[GenerationSummary, int]:
+    """生成站点源码、准备工具链并启动 VitePress 热更新开发服务器。
+
+    :param repo_root: 仓库根目录。
+    :param theme_root: 主题子模块根目录。
+    :param work_dir: 构建工作目录。
+    :param src_dir: 站点源码输出目录，默认位于 ``<work_dir>/src``。
+    :param base: 站点基础路径，默认为 ``/``。
+    :param host: 开发服务器监听主机地址，默认为 ``127.0.0.1``。
+    :param port: 开发服务器监听端口，默认为 ``5173``。
+    :param site_config: 可选声明式站点配置。
+    :param offline: 设为 ``True`` 时跳过在线安装依赖。
+    :param node_modules_dir: 可选的既有 ``node_modules`` 目录路径。
+    :param runner: 可选子进程执行器。
+    :return: 由生成摘要与开发服务器退出码组成的二元组。
+    :raises DocsGenerationError: 生成失败或依赖准备失败。
+    """
+    resolved_work = Path(work_dir).expanduser().resolve()
+    resolved_src = Path(src_dir).expanduser().resolve() if src_dir else resolved_work / "src"
+    theme = load_theme_spec(theme_root)
+    summary = generate_site(repo_root, theme_root, resolved_src, base=base, site_config=site_config)
+    vp_bin = ensure_toolchain(
+        resolved_work,
+        theme,
+        offline=offline,
+        node_modules_dir=node_modules_dir,
+        runner=runner,
+    )
+    exit_code = run_vitepress_dev(
+        vp_bin,
+        resolved_src,
+        resolved_work,
+        host=host,
+        port=port,
+        runner=runner,
+    )
+    return summary, exit_code
+
+
+def preview_site(
+    repo_root: Path,
+    theme_root: Path,
+    work_dir: Path,
+    *,
+    src_dir: Path | None = None,
+    out_dir: Path | None = None,
+    base: str = "/",
+    host: str = DEFAULT_PREVIEW_HOST,
+    port: int = DEFAULT_PREVIEW_PORT,
+    site_config: SiteConfig | None = None,
+    offline: bool = False,
+    node_modules_dir: Path | None = None,
+    skip_build: bool = False,
+    runner: CommandRunner | None = None,
+) -> tuple[GenerationSummary | None, Path, int]:
+    """构建静态文档站点并启动 VitePress 本机预览服务。
+
+    :param repo_root: 仓库根目录。
+    :param theme_root: 主题子模块根目录。
+    :param work_dir: 构建工作目录。
+    :param src_dir: 站点源码输出目录，默认位于 ``<work_dir>/src``。
+    :param out_dir: 静态产物输出目录，默认位于 ``<work_dir>/site``。
+    :param base: 站点基础路径，默认为 ``/``。
+    :param host: 保留用于接口对称与访问地址展示的主机名参数，默认为 ``127.0.0.1``。
+    :param port: 预览服务监听端口，默认为 ``4173``。
+    :param site_config: 可选声明式站点配置。
+    :param offline: 设为 ``True`` 时跳过在线安装依赖。
+    :param node_modules_dir: 可选的既有 ``node_modules`` 目录路径。
+    :param skip_build: 设为 ``True`` 时跳过构建步骤，直接预览既有产物。
+    :param runner: 可选子进程执行器。
+    :return: 由生成摘要、静态产物目录与预览服务退出码组成的三元组。
+    :raises DocsGenerationError: 构建失败、依赖准备失败或缺少静态首页产物。
+    """
+    resolved_work = Path(work_dir).expanduser().resolve()
+    resolved_src = Path(src_dir).expanduser().resolve() if src_dir else resolved_work / "src"
+    resolved_out = Path(out_dir).expanduser().resolve() if out_dir else resolved_work / "site"
+    normalized_base = normalize_base(base)
+
+    if skip_build:
+        theme = load_theme_spec(theme_root)
+        vp_bin = ensure_toolchain(
+            resolved_work,
+            theme,
+            offline=offline,
+            node_modules_dir=node_modules_dir,
+            runner=runner,
+        )
+        summary: GenerationSummary | None = None
+    else:
+        summary, resolved_out = build_site(
+            repo_root,
+            theme_root,
+            resolved_work,
+            src_dir=resolved_src,
+            out_dir=resolved_out,
+            base=normalized_base,
+            site_config=site_config,
+            offline=offline,
+            node_modules_dir=node_modules_dir,
+            runner=runner,
+        )
+        vp_bin = resolved_work / VITEPRESS_BIN_RELATIVE
+
+    exit_code = run_vitepress_preview(
+        vp_bin,
+        resolved_src,
+        resolved_out,
+        resolved_work,
+        host=host,
+        port=port,
+        base=normalized_base,
+        runner=runner,
+    )
+    return summary, resolved_out, exit_code
+
+
+@contextmanager
+def _temporary_preview_dist(src_dir: Path, out_dir: Path) -> Iterator[None]:
+    vp_dir = src_dir / ".vitepress"
+    dist_path = vp_dir / "dist"
+    if dist_path.exists() and not dist_path.is_symlink():
+        if dist_path.resolve() == out_dir:
+            yield
+            return
+        raise DocsGenerationError(f"无法将预览目录链接至 {dist_path}，该路径已存在非符号链接目录或文件")
+
+    created_src = not src_dir.exists()
+    created_vp = not vp_dir.exists()
+    previous_target: str | None = None
+    created_link = False
+
+    if dist_path.is_symlink():
+        if dist_path.exists() and dist_path.resolve() == out_dir:
+            yield
+            return
+        previous_target = os.readlink(dist_path)
+        dist_path.unlink()
+        dist_path.symlink_to(out_dir, target_is_directory=True)
+        created_link = True
+    else:
+        vp_dir.mkdir(parents=True, exist_ok=True)
+        dist_path.symlink_to(out_dir, target_is_directory=True)
+        created_link = True
+
+    try:
+        yield
+    finally:
+        if created_link and dist_path.is_symlink():
+            dist_path.unlink()
+        if previous_target is not None:
+            dist_path.symlink_to(previous_target, target_is_directory=True)
+        if created_vp and vp_dir.is_dir():
+            try:
+                vp_dir.rmdir()
+            except OSError:
+                pass
+        if created_src and src_dir.is_dir():
+            try:
+                src_dir.rmdir()
+            except OSError:
+                pass
 
 
 def _link_existing_node_modules(work_dir: Path, node_modules_dir: Path) -> Path:

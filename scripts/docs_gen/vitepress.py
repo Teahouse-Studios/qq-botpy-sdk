@@ -119,14 +119,19 @@ def build_footer_links(
     for key, title in (
         ("getting-started", "起步"),
         ("production", "生产部署"),
-        ("reference", "参考与迁移"),
+        ("reference", "参考资料"),
     ):
         items = [{"text": entry["text"], "link": entry["link"]} for entry in nav_by_category.get(key, ())][:5]
+        if key == "reference":
+            api_entries = nav_by_category.get("api", ())
+            api_index = next((entry for entry in api_entries if entry.get("link") == "/api/"), None)
+            if api_index is not None:
+                items = [{"text": api_index["text"], "link": api_index["link"]}, *items[:4]]
         if items:
             groups.append({"title": title, "items": items})
     groups.append(
         {
-            "title": "社区与源码",
+            "title": "开源社区",
             "items": [
                 {"text": "GitHub 仓库", "link": metadata.repository_url},
                 {"text": "问题反馈", "link": metadata.issues_url},
@@ -176,7 +181,7 @@ def render_vitepress_config(
                 }
             ],
         },
-        "brand": {"logo": "/logo.svg"},
+        "brand": {"logo": "/logo.svg", "logoDark": "/logo.svg"},
         "sidebar": {"items": sidebar_items},
         "settings": {
             "enabled": True,
@@ -245,7 +250,7 @@ def render_vitepress_config(
     if boot_export:
         parts.append(f"  transformHtml: {boot_export},")
 
-    # 关闭远程图片尺寸探测，确保离线构建与 CI 构建不依赖外网图片请求。
+    # 停用远程图片尺寸探测，使离线构建与 CI 构建仅使用本机资源。
     rule = textwrap.indent(V_PRE_INLINE_CODE_RULE, " " * 6)
     if markdown_export:
         parts.append(
@@ -329,7 +334,14 @@ def write_vitepress_site(
         shutil.copy2(asset.source_path, target)
 
     vp_dir = resolved_src / ".vitepress"
-    shutil.copytree(theme.theme_dir, vp_dir / "theme", dirs_exist_ok=True)
+    theme_dest = vp_dir / "theme"
+    shutil.copytree(theme.theme_dir, theme_dest, dirs_exist_ok=True)
+    for rel_path, content in bundle.theme_files.items():
+        theme_file = (theme_dest / rel_path).resolve()
+        if not theme_file.is_relative_to(theme_dest.resolve()):
+            raise DocsGenerationError(f"主题补充文件路径超出主题目录：{rel_path}")
+        theme_file.parent.mkdir(parents=True, exist_ok=True)
+        theme_file.write_text(content, encoding="utf-8")
     config_text = render_vitepress_config(bundle, theme, site_config)
     (vp_dir / "config.mts").write_text(config_text, encoding="utf-8")
 
@@ -342,16 +354,21 @@ def _build_category_items(
         return [{"text": entry["text"], "link": entry["link"]} for entry in entries]
 
     grouped: dict[str, list[dict[str, str]]] = {group.key: [] for group in category.groups}
-    ungrouped: list[dict[str, str]] = []
+    leading_ungrouped: list[dict[str, str]] = []
+    trailing_ungrouped: list[dict[str, str]] = []
+    saw_grouped = False
     for entry in entries:
         leaf = {"text": entry["text"], "link": entry["link"]}
         group_key = entry.get("group", "")
         if group_key and group_key in grouped:
+            saw_grouped = True
             grouped[group_key].append(leaf)
+        elif not saw_grouped:
+            leading_ungrouped.append(leaf)
         else:
-            ungrouped.append(leaf)
+            trailing_ungrouped.append(leaf)
 
-    children: list[dict[str, object]] = []
+    children: list[dict[str, object]] = list(leading_ungrouped)
     for group in category.groups:
         group_items = grouped[group.key]
         if not group_items:
@@ -363,7 +380,7 @@ def _build_category_items(
                 "items": group_items,
             }
         )
-    children.extend(ungrouped)
+    children.extend(trailing_ungrouped)
     return children
 
 

@@ -1,7 +1,7 @@
 """文档生成流程编排模块。
 
-按顺序编排元数据解析、文档源收集、静态 API 提取与渲染、Markdown 转换、独立断链校验，
-最后交由站点适配层写出目标源码目录。
+按顺序编排元数据解析、文档源文件收集、静态 API 提取与单页化渲染、``<DocsHome />`` 首页构建、
+Markdown 转换与独立断链校验，最后交由站点适配层写入目标源码目录。
 """
 
 from __future__ import annotations
@@ -11,9 +11,9 @@ from pathlib import Path
 from .api_extractor import extract_api_modules
 from .api_renderer import render_api_pages
 from .config import LOGO_SVG, default_site_config, normalize_base
+from .home import HOME_COMPONENT_NAME, build_home_assets, build_home_theme_files, render_home_page
 from .link_checker import validate_pages
 from .markdown import (
-    build_home_markdown,
     dest_to_route,
     ensure_frontmatter,
     extract_heading_and_description,
@@ -32,6 +32,7 @@ def assemble_site(
     base: str | None = None,
     site_config: SiteConfig | None = None,
     check_anchors: bool = True,
+    home_component: str = HOME_COMPONENT_NAME,
 ) -> SiteBundle:
     """在内存中完成站点组装、链接重写与断链校验，生成独立于静态站点引擎的 ``SiteBundle``。
 
@@ -39,6 +40,7 @@ def assemble_site(
     :param base: 站点基础路径，省略时采用配置默认值。
     :param site_config: 可选声明式站点配置，省略时使用默认配置。
     :param check_anchors: 设为 ``True`` 时同步校验站内链接中的标题锚点。
+    :param home_component: 首页 Vue 组件名称，默认为 ``DocsHome``。
     :return: 通过链接校验的完整内存站点集合。
     :raises DocsGenerationError: 项目元数据缺失或检测到断链与无效锚点。
     """
@@ -58,7 +60,7 @@ def assemble_site(
     image_by_source = {asset.source_path: f"/{asset.public_rel}" for asset in collected.images}
 
     nav_by_category: dict[str, list[dict[str, str]]] = {category.key: [] for category in active_config.categories}
-    rendered_pages: list[RenderedPage] = []
+    guide_pages: list[RenderedPage] = []
 
     for document in collected.documents:
         rewritten = rewrite_markdown_links(
@@ -85,7 +87,7 @@ def assemble_site(
             headings=extract_headings(content),
             group=document.spec.group,
         )
-        rendered_pages.append(page)
+        guide_pages.append(page)
         nav_entry: dict[str, str] = {"text": page.title, "link": page.route}
         if page.group:
             nav_entry["group"] = page.group
@@ -93,39 +95,26 @@ def assemble_site(
 
     api_pages = render_api_pages(metadata, api_modules, active_config)
     for page in api_pages:
-        rendered_pages.append(page)
-        nav_by_category.setdefault(page.category, []).append({"text": page.title, "link": page.route})
+        nav_entry = {"text": page.title, "link": page.route}
+        if page.group:
+            nav_entry["group"] = page.group
+        nav_by_category.setdefault(page.category, []).append(nav_entry)
 
+    rendered_pages = [*guide_pages, *api_pages]
     available_routes = {page.route for page in rendered_pages} | {"/"}
-    readme_source = collected.readme_path or (resolved_repo / "README.md")
-    readme_raw = collected.readme_text if collected.readme_path is not None else f"# {metadata.name}\n"
-    readme_rewritten = rewrite_markdown_links(
-        readme_raw,
-        readme_source,
-        resolved_repo,
-        route_by_source,
-        image_by_source,
-        metadata.repository_url,
-    )
-    home_title, home_desc, home_content = build_home_markdown(
-        readme_rewritten,
+    component_name = home_component.strip() or HOME_COMPONENT_NAME
+    home_page = render_home_page(
         metadata,
-        normalized_base,
-        page_count=len(available_routes),
+        active_config,
+        guide_page_count=len(guide_pages),
+        api_page_count=len(api_pages),
         api_module_count=len(api_modules),
         available_routes=available_routes,
-    )
-    home_page = RenderedPage(
-        dest_rel="index.md",
-        route="/",
-        title=home_title,
-        description=home_desc,
-        category="",
-        content=home_content,
-        headings=extract_headings(home_content),
+        component_name=component_name,
     )
     all_pages = (home_page, *rendered_pages)
-    generated_assets = {"logo.svg": LOGO_SVG}
+    generated_assets = {"logo.svg": LOGO_SVG, **build_home_assets()}
+    theme_files = build_home_theme_files(component_name=component_name)
     asset_paths = {f"/{asset.public_rel}" for asset in collected.images} | {f"/{key}" for key in generated_assets}
 
     issues = validate_pages(all_pages, asset_paths=asset_paths, base=normalized_base, check_anchors=check_anchors)
@@ -141,6 +130,7 @@ def assemble_site(
         generated_assets=generated_assets,
         api_modules=tuple(api_modules),
         nav_by_category={key: tuple(items) for key, items in nav_by_category.items()},
+        theme_files=theme_files,
     )
 
 
@@ -166,13 +156,22 @@ def generate_site(
     """
     active_config = site_config or default_site_config()
     theme = load_theme_spec(theme_root)
-    bundle = assemble_site(repo_root, base=base, site_config=active_config, check_anchors=check_anchors)
+    home_component = str(theme.config.get("home_component") or HOME_COMPONENT_NAME).strip() or HOME_COMPONENT_NAME
+    bundle = assemble_site(
+        repo_root,
+        base=base,
+        site_config=active_config,
+        check_anchors=check_anchors,
+        home_component=home_component,
+    )
     resolved_src = Path(src_dir).expanduser().resolve()
     write_vitepress_site(bundle, theme, active_config, resolved_src)
+    api_page_count = sum(1 for page in bundle.pages if page.category == "api")
     return GenerationSummary(
         src_dir=resolved_src,
         base=bundle.base,
         page_count=len(bundle.pages),
         api_module_count=len(bundle.api_modules),
         routes=frozenset(page.route for page in bundle.pages),
+        api_page_count=api_page_count,
     )

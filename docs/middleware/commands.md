@@ -1,45 +1,15 @@
 # 斜杠命令路由
 
-本文说明如何使用 `SlashCommandRouter` 注册前缀命令、解析命令参数，并按场景与权限控制命令执行。
+本文说明如何使用 `SlashCommandRouter` 注册前缀命令，并在中间件管线中完成命令分发与访问控制。
 
-## 最小注册与挂载
+## 快速上手
 
-通过 `slash_command()` 创建 `SlashCommandRouter` 实例，使用 `register()` 注册 `SlashCommand`，再将 `router.middleware` 挂载到客户端管线即可启用命令路由。
+通过 `slash_command()` 创建路由器并注册 `SlashCommand`，再将 `router.middleware` 挂载到 `Client` 即可启用命令路由。
 
-以下示例注册一个 `/ping` 命令并挂载到 `Client`：
+以下示例注册 `/ping` 与带别名 `e` 的 `/echo` 命令，并同时支持 `/` 与 `!` 前缀：
 
 ```python
 import botpy
-from botpy.middleware import SlashCommand, slash_command
-
-router = slash_command()
-router.register(
-    SlashCommand(
-        name="ping",
-        description="检查机器人状态",
-        handler=lambda ctx: "pong",
-    )
-)
-
-client = botpy.Client(intents=botpy.Intents(public_messages=True))
-client.use(router.middleware)
-```
-
-说明：
-
-- `slash_command(**options)` 是创建 `SlashCommandRouter` 的快捷工厂函数，默认前缀为 `("/",)`。
-- 匹配命令前会自动移除消息中的 `<@!...>` 提及标签，命令名称匹配不区分大小写。
-- 匹配成功后，路由器会将 `ParsedCommand` 写入 `context.command` 与 `context.state["command"]`，发送处理器返回值，随后调用 `context.stop(f"command:matched:{name}")` 结束管线。
-- 处理器支持同步或异步函数。返回 `str` 或 `{"kind": "text", "content": "..."}` 时默认通过 `client.send_text()` 回复，返回 `None` 时跳过自动回复。
-- 未匹配前缀或未注册该命令名称的消息会自动传递给 `await next_call()`，交由后续中间件与 `on_message_context()` 处理。
-
-## 参数、别名与帮助输出
-
-`SlashCommand` 支持为同一命令配置多个别名，并通过 `context.command` 读取解析后的命令名称与参数。
-
-以下示例演示别名、自定义前缀、参数解析与内置 `/help` 输出：
-
-```python
 from botpy.middleware import MiddlewareContext, SlashCommand, slash_command
 
 
@@ -50,7 +20,10 @@ async def handle_echo(context: MiddlewareContext) -> str:
     return f"参数个数：{len(context.command.args)}，原文：{context.command.raw}"
 
 
-router = slash_command(prefixes=("/", "!"), auto_help=True)
+router = slash_command(prefixes=("/", "!"))
+router.register(
+    SlashCommand(name="ping", description="检查机器人状态", handler=lambda ctx: "pong")
+)
 router.register(
     SlashCommand(
         name=("echo", "e"),
@@ -59,22 +32,23 @@ router.register(
         handler=handle_echo,
     )
 )
+
+client = botpy.Client(intents=botpy.Intents(public_messages=True))
+client.use(router.middleware)
 ```
 
 说明：
 
-- `ParsedCommand` 包含 `name`（小写命令名称）、`args`（按空白切分的参数元组 `tuple[str, ...]`）与 `raw`（命令名称之后的原始参数文本）3 个只读字段。
-- `SlashCommand.name` 支持单个字符串或别名元组，同一路由器内注册重复名称会抛出 `ValueError`。
-- `auto_help=True`（默认）会在未注册 `"help"` 命令时自动注册 `/help`，列出全部 `hidden=False` 的命令及其 `usage` 和 `description`。
-- 运行期间可通过 `router.unregister(name)` 移除单个命令名称，或通过 `router.list()` 获取去重后的 `SlashCommand` 元组。
-- `catch_errors=True`（默认）会捕获处理器异常、记录错误日志并向用户回复错误提示。设为 `False` 时以 `command:error:<name>` 停止管线并继续向上抛出异常。
-- 若需要自定义结果发送方式（例如统一发送 Markdown），可传入同步或异步回调 `on_result(context, result)` 替代默认的 `send_text()` 逻辑。
+- **前缀匹配**：`slash_command(**options)` 默认前缀为 `("/",)`，匹配前自动移除消息中的 `<@!...>` 提及标签，命令名称不区分大小写。 <DocHint label="未匹配" kind="rule" text="消息未匹配前缀或命令名称未注册时，路由器会调用 `await next_call()` 交由后续中间件处理。" />
+- **返回值回复**：处理器支持同步或异步函数，返回 `str` 或 `{"kind": "text", "content": "..."}` 时默认通过 `client.send_text()` 回复，返回 `None` 时跳过自动回复。 <DocHint label="状态写入" kind="detail" text="匹配成功后将 `ParsedCommand` 写入 `context.command` 与 `context.state['command']`。\n回复完成后以 `'command:matched:'` 加命令名称停止管线。" />
+- **参数读取**：`context.command` 为 `ParsedCommand`，包含 3 个只读字段，分别为小写命令名称 `name`、按空白切分的参数元组 `args`（`tuple[str, ...]`）与原始参数文本 `raw`。
+- **别名管理**：`SlashCommand.name` 支持单个字符串或别名元组，同一路由器内注册重复名称会抛出 `ValueError`。 <DocHint label="动态管理" kind="detail" text="运行期间可调用 `router.unregister(name)` 移除单个命令名称，调用 `router.list()` 获取去重后的 `SlashCommand` 元组。" />
 
-## 访问控制与适用场景
+## 访问控制
 
-路由器支持全局级的发送者白名单与群聊提及要求，单条命令支持独立限定生效场景和权限校验函数。
+路由器支持全局发送者允许列表与群聊提及检查，单条命令还可限定生效场景或配置自定义权限校验。
 
-以下示例演示群聊专用管理命令的配置方式：
+以下示例配置 1 条仅限管理员在群聊中执行的 `/status` 命令：
 
 ```python
 from botpy.middleware import MiddlewareContext, SlashCommand, slash_command
@@ -103,15 +77,25 @@ router = slash_command(
 )
 ```
 
-说明：
+访问控制配置项如下：
 
-- `allow_from` 为空集合（默认）或包含 `"*"` 时放行全部发送者。配置具体 `author_id` 后，未在列表中的发送者会跳过命令路由并继续执行后续中间件。
-- `require_mention_in_group=True`（默认）要求群聊消息提及机器人后才匹配命令，会依次检查 `context.mention.was_mentioned`、`event_type == "GROUP_AT_MESSAGE_CREATE"` 以及 `metadata["mentions"]` 中的 `is_you` 字段。
-- `SlashCommand.scope` 支持 `"all"`（默认）、`"c2c"`（同时匹配 `c2c` 与 `dm`）、`"group"`、`"channel"` 与 `"dm"` 5 种取值。场景不匹配时回复范围提示并以 `command:scope-denied:<name>` 停止管线。
-- `SlashCommand.authorized` 接受同步或异步回调。返回 `True` 表示放行，返回字符串时将该字符串作为拒绝提示回复，返回其他非 `True` 值时回复 `"无权限执行此命令"`，均以 `command:unauthorized:<name>` 停止管线。
+| 配置项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `allow_from` | 空集合 | 路由器级发送者允许列表 <DocHint label="放行规则" kind="rule" text="为空集合或包含 `'*'` 时放行全部发送者。\n配置具体 `author_id` 后，其余发送者的消息会跳过命令路由，交由后续中间件处理。" /> |
+| `require_mention_in_group` | `True` | 群聊中要求提及机器人后才匹配命令 <DocHint label="判定顺序" kind="detail" text="依次检查 `context.mention.was_mentioned`、`event_type == 'GROUP_AT_MESSAGE_CREATE'`，以及 `metadata['mentions']` 中的 `is_you` 字段。" /> |
+| `SlashCommand.scope` | `"all"` | 限定命令生效场景，可选 `"all"`、`"c2c"`、`"group"`、`"channel"`、`"dm"` <DocHint label="范围规则" kind="rule" text="`'c2c'` 同时匹配 `c2c` 与 `dm`。\n场景不匹配时回复范围提示，并以 `'command:scope-denied:'` 加命令名称停止管线。" /> |
+| `SlashCommand.authorized` | `None` | 单条命令的同步或异步权限校验回调 <DocHint label="返回值" kind="rule" text="返回 `True` 时放行，返回字符串时回复该文本，返回其他值时回复“无权限执行此命令”。\n校验未通过时以 `'command:unauthorized:'` 加命令名称停止管线。" /> |
+
+## 内置选项
+
+路由器还提供 3 项常用运行配置：
+
+- **自动帮助（`auto_help=True`）**：未手动注册 `"help"` 时自动提供 `/help`，列出全部 `hidden=False` 命令的 `usage` 与 `description`。 <DocHint label="隐藏命令" kind="tip" text="需要隐藏内部命令时，请在 `SlashCommand` 中设置 `hidden=True`。" />
+- **自定义回复（`on_result=None`）**：传入同步或异步回调 `on_result(context, result)`，替换默认的 `send_text()` 逻辑（例如统一发送 Markdown）。
+- **异常捕获（`catch_errors=True`）**：捕获处理器异常、记录错误日志并向用户回复错误提示。 <DocHint label="向上抛出" kind="detail" text="设为 `False` 时以 `'command:error:'` 加命令名称停止管线，并将异常继续向上抛出。" />
 
 ## 下一步
 
-- [中间件管线](pipeline.md)：了解管线执行顺序与自定义中间件写法。
-- [内置中间件](builtin.md)：搭配 `mention_gate`、`access_policy` 与 `rate_limiter` 保护命令入口。
+- [中间件管线](pipeline.md)：了解管线执行顺序和自定义中间件写法。
+- [内置中间件](builtin.md)：搭配 `mention_gate`、`access_policy`、`rate_limiter` 保护命令入口。
 - [扩展工具](../reference/extensions.md)：查看旧版 `botpy.ext.command_util.Commands` 装饰器的弃用说明。

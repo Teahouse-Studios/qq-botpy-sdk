@@ -1,12 +1,20 @@
 # 存储适配器
 
-本文说明如何通过 `botpy.storage` 与 `botpy.middleware` 的存储适配器，将键值存储接入 Gateway 会话恢复、会话历史与引用消息索引。
+本文说明如何使用内置存储适配器，将 `KVStore` 接入 WebSocket 网关会话与消息上下文中间件。
 
-## 共享同一个键值存储
+## 适配器速查
 
-`KVSessionStore`、`KVHistoryStore` 与 `KVRefIndexStore` 使用不同的默认键前缀隔离数据，因此可以将同一个 `KVStore` 实例同时接入客户端与中间件。
+3 个内置适配器通过独立默认键前缀隔离数据，支持共用同一个底层 `KVStore` 实例：
 
-以下示例使用单个 `JsonFileKVStore` 同时持久化 Gateway 会话、群聊历史与引用消息索引：
+| 适配器 | 接入目标 | 默认键前缀 | 默认生存时间（TTL） | 默认内存实现 |
+| --- | --- | --- | --- | --- |
+| `KVSessionStore` | `Client(session_store=...)` | `"botpy:session:"` | `300` 秒 | `MemorySessionStore` <DocHint label="专用后端" kind="tip" text="仅需要持久化网关会话时，也可直接使用 `botpy.protocol` 的 `MemorySessionStore` 或 `JsonFileSessionStore`（别名 `FileSessionStore`），参见 [WebSocket 网关](../production/gateway.md)。" /> |
+| `KVHistoryStore` | `history_buffer(store=...)` | `"botpy:history:"` | `None`（不过期） | `MemoryHistoryStore` <DocHint label="默认容量" kind="detail" text="默认 `max_groups=DEFAULT_MAX_HISTORY_GROUPS`（`10_000`，常量仅从 `botpy.middleware` 导出），超出时按最近最少使用（LRU）顺序淘汰。\n提供 `append(group_key, entry, limit)`、`list(group_key, limit)`、`clear(group_key)` 与 `len()`。" /> |
+| `KVRefIndexStore` | `quote_ref(store=...)` | `"botpy:ref:"` | `604800` 秒（7 天） | `MemoryRefIndexStore` <DocHint label="默认容量" kind="detail" text="默认 `max_size=500`，超出容量时按 LRU 顺序淘汰，提供 `get(key)`、`set(key, entry)` 与 `len()`。" /> |
+
+## 共享实例
+
+以下示例使用单个 `JsonFileKVStore` 同时持久化 WebSocket 网关会话、群聊历史与引用消息索引：
 
 ```python
 import botpy
@@ -43,14 +51,14 @@ client.use(
 
 说明：
 
-- 3 个适配器的默认键前缀分别为 `"botpy:session:"`、`"botpy:history:"` 与 `"botpy:ref:"`，内部均会对业务键执行 URL 安全 Base64 编码，避免特殊字符引发键冲突。
-- 当 `Client` 关闭时会自动调用 `session_store.close()`，`KVSessionStore.close()` 会进一步触发底层 `store.flush()`。若未挂载 `KVSessionStore`，请在程序退出前手动调用 `await kv.close()`。
+- 适配器内部对业务键执行 URL 安全 Base64 编码，避免特殊字符引发键冲突。
+- `Client` 关闭时会自动调用 `session_store.close()` 并触发底层 `store.flush()`。 <DocHint label="手动关闭" kind="tip" text="若未挂载 `KVSessionStore`，请在程序退出前手动调用 `await kv.close()`。" />
 
-## Gateway 会话适配器 `KVSessionStore`
+## 网关会话
 
 `KVSessionStore` 实现 `botpy.protocol.SessionStore` 协议，供 `Client(session_store=...)` 在重启后恢复 WebSocket 会话。
 
-构造方法签名如下：
+以下为构造方法签名：
 
 ```python
 class KVSessionStore:
@@ -65,16 +73,13 @@ class KVSessionStore:
 
 说明：
 
-- 实现 `load(app_id, shard_id)`、`save(app_id, state)`、`clear(app_id, shard_id)` 与 `close()` 4 个异步方法。
-- 读取会话时会通过 `validate_session_state(..., expected_shard_id=shard_id)` 校验数据结构，遇到损坏或分片不匹配的记录会自动清理并返回 `None`。
-- 保存会话时会跳过缺少 `session_id` 或 `sequence` 的未就绪状态。
-- 仅需要持久化 Gateway 会话而无需通用键值存储时，也可以直接使用 `botpy.protocol` 提供的专用 `MemorySessionStore` 或 `JsonFileSessionStore`（别名 `FileSessionStore`），参见 [WebSocket 网关与重连](../production/gateway.md)。
+- 提供 `load(app_id, shard_id)`、`save(app_id, state)`、`clear(app_id, shard_id)`、`close()` 4 个异步方法。 <DocHint label="状态校验" kind="rule" text="读取时通过 `validate_session_state(..., expected_shard_id=shard_id)` 校验数据结构，遇到损坏或分片不匹配的记录时自动清理并返回 `None`。\n保存时会跳过缺少 `session_id` 或 `sequence` 的未就绪状态。" />
 
-## 会话历史存储 `KVHistoryStore` 与 `MemoryHistoryStore`
+## 会话历史
 
-`history_buffer` 中间件依赖 `HistoryStore` 协议读写 `HistoryEntry` 列表。`HistoryEntry` 定义于 `botpy.storage`，同时从 `botpy.middleware` 与顶层 `botpy` 导出。
+`history_buffer` 依赖 `HistoryStore` 协议读写 `HistoryEntry` 列表。持久化使用 `KVHistoryStore(store, *, prefix="botpy:history:", ttl=None)`，内存默认使用 `MemoryHistoryStore(*, max_groups=DEFAULT_MAX_HISTORY_GROUPS)`。 <DocHint label="实现细节" kind="detail" text="`HistoryEntry` 可从 `botpy.storage`、`botpy.middleware` 与 `botpy` 导入，`KVHistoryStore` 从 `botpy.storage` 或 `botpy` 导入，`MemoryHistoryStore` 从 `botpy.middleware` 或 `botpy` 导入。\n2 种实现均按 `message_id` 去重并仅保留最新 `limit` 条，`KVHistoryStore` 按会话键维护独立 `asyncio.Lock` 保护并发读写与 `clear()`。" />
 
-`HistoryEntry` 包含以下 5 个只读字段：
+`HistoryEntry` 字段如下：
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
@@ -84,16 +89,11 @@ class KVSessionStore:
 | `message_id` | `str` | 消息唯一 ID，用于去重 |
 | `sender_name` | `str \| None` | 发送者昵称，默认为 `None` |
 
-以下说明 2 种内置实现的特点与适用场景：
+## 引用索引
 
-- `MemoryHistoryStore(*, max_groups=DEFAULT_MAX_HISTORY_GROUPS)`：进程内内存历史存储，是 `history_buffer()` 的默认后端，从 `botpy.middleware` 或顶层 `botpy` 导出。支持 `append(group_key, entry, limit)`、`list(group_key, limit)`、`clear(group_key)` 与 `len()`，并按 `message_id` 执行 O(1) 去重。活跃会话超过 `max_groups`（默认 `10_000`，常量仅从 `botpy.middleware` 导出）时按最近最少使用（LRU）顺序淘汰。
-- `KVHistoryStore(store, *, prefix="botpy:history:", ttl=None)`：从 `botpy.storage` 或顶层 `botpy` 导出，将历史记录持久化到任意 `KVStore`。按会话键维护细粒度 `asyncio.Lock` 保护并发读写与 `clear()`，同样支持按 `message_id` 去重并仅保留最新的 `limit` 条记录。
+`quote_ref` 依赖 `RefIndexStore` 协议按 `msg_idx` 读写 `RefEntry`。持久化使用 `KVRefIndexStore(store, *, prefix="botpy:ref:", ttl=7 * 24 * 60 * 60)` 并自动序列化与还原 `attachments`，内存默认使用 `MemoryRefIndexStore(max_size=500)`。 <DocHint label="导出说明" kind="detail" text="`RefEntry` 可从 `botpy.storage`、`botpy.middleware` 与 `botpy` 导入，`KVRefIndexStore` 从 `botpy.storage` 或 `botpy` 导入，`MemoryRefIndexStore` 从 `botpy.middleware` 或 `botpy` 导入。\n`KVRefIndexStore` 提供 `get(key)`、`set(key, entry)` 与 `delete(key)` 3 个异步方法。" />
 
-## 引用消息索引 `KVRefIndexStore` 与 `MemoryRefIndexStore`
-
-`quote_ref` 中间件依赖 `RefIndexStore` 协议按 `msg_idx` 读写 `RefEntry`。`RefEntry` 定义于 `botpy.storage`，同时从 `botpy.middleware` 与顶层 `botpy` 导出。
-
-`RefEntry` 包含以下字段：
+`RefEntry` 字段如下：
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
@@ -107,13 +107,8 @@ class KVSessionStore:
 | `attachments` | `tuple[InboundAttachment, ...]` | 附件元组，默认为空元组 |
 | `extra` | `Mapping[str, Any]` | 附加元数据字典，默认为空字典 |
 
-以下说明 2 种内置实现的特点：
-
-- `MemoryRefIndexStore(max_size=500)`：进程内内存引用索引，是 `quote_ref()` 的默认后端，从 `botpy.middleware` 或顶层 `botpy` 导出。提供 `get(key)`、`set(key, entry)` 与 `len()`，超出 `max_size` 时按 LRU 顺序淘汰。
-- `KVRefIndexStore(store, *, prefix="botpy:ref:", ttl=7 * 24 * 60 * 60)`：从 `botpy.storage` 或顶层 `botpy` 导出，将引用索引持久化到任意 `KVStore`。默认生存时间（TTL）为 7 天（`604800` 秒），自动序列化与还原 `attachments`，并提供 `get(key)`、`set(key, entry)` 与 `delete(key)` 3 个异步方法。
-
 ## 下一步
 
-- [键值存储](kv-store.md)：了解 `MemoryKVStore`、`JsonFileKVStore` 与自定义 `KVStore` 实现方式。
-- [内置中间件](../middleware/builtin.md)：查看 `history_buffer`、`quote_ref` 与 `envelope_formatter` 的详细参数。
-- [WebSocket 网关与重连](../production/gateway.md)：配置 Gateway 会话持久化与重连策略。
+- [键值存储](kv-store.md)：了解 `MemoryKVStore`、`JsonFileKVStore` 和自定义 `KVStore` 实现方式。
+- [内置中间件](../middleware/builtin.md)：查看 `history_buffer`、`quote_ref`、`envelope_formatter` 的详细参数。
+- [WebSocket 网关](../production/gateway.md)：配置网关会话持久化和重连策略。

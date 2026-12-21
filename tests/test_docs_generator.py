@@ -1,10 +1,14 @@
 import ast
+import contextlib
+import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS_DIR = REPO_ROOT / "scripts"
@@ -12,10 +16,13 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 from docs_gen import (  # noqa: E402
+    ApiAttribute,
     ApiClass,
     ApiConstant,
     ApiMember,
     ApiModule,
+    ApiParameter,
+    ApiRaise,
     DocsGenerationError,
     ProjectMetadata,
     RenderedPage,
@@ -26,6 +33,7 @@ from docs_gen import (  # noqa: E402
     builder,
     cli,
     config,
+    home,
     link_checker,
     markdown,
     metadata,
@@ -243,13 +251,40 @@ class ConfigAndMetadataTests(unittest.TestCase):
             [cat.key for cat in site_cfg.categories],
             ["getting-started", "messaging", "framework", "production", "api", "reference"],
         )
+        self.assertEqual(
+            [cat.text for cat in site_cfg.categories],
+            ["起步", "消息收发", "功能扩展", "生产部署", "API 参考", "参考资料"],
+        )
         categories_by_key = {cat.key: cat for cat in site_cfg.categories}
         self.assertEqual([grp.key for grp in categories_by_key["messaging"].groups], ["messaging", "media"])
+        self.assertEqual([grp.text for grp in categories_by_key["messaging"].groups], ["消息处理", "媒体处理"])
         self.assertEqual(
             [grp.key for grp in categories_by_key["framework"].groups],
             ["middleware", "storage", "features"],
         )
+        self.assertEqual(
+            [grp.text for grp in categories_by_key["framework"].groups],
+            ["中间件", "持久化存储", "平台功能"],
+        )
+        self.assertEqual(
+            [grp.key for grp in categories_by_key["api"].groups],
+            ["core", "protocol", "middleware", "storage", "ext", "types"],
+        )
+        self.assertEqual(
+            [grp.text for grp in categories_by_key["api"].groups],
+            ["核心客户端", "协议层", "中间件", "持久化存储", "扩展工具", "类型定义"],
+        )
+        for cat in site_cfg.categories:
+            self.assertNotIn("与", cat.text)
+            for grp in cat.groups:
+                self.assertNotIn("与", grp.text)
+        for section in site_cfg.api_sections:
+            self.assertNotIn("与", section.title)
+        self.assertTrue(categories_by_key["api"].collapsed)
+        self.assertTrue(all(grp.collapsed for grp in categories_by_key["api"].groups))
         self.assertEqual(len(site_cfg.curated_pages), 31)
+        self.assertEqual(site_cfg.curated_pages[0].dest_rel, "getting-started/installation.md")
+        self.assertEqual(site_cfg.curated_pages[1].dest_rel, "getting-started/quickstart.md")
         for page in site_cfg.curated_pages:
             self.assertIn(page.category, categories_by_key)
             if page.group:
@@ -261,6 +296,12 @@ class ConfigAndMetadataTests(unittest.TestCase):
             registered = icons_ts.read_text(encoding="utf-8")
             for cat in site_cfg.categories:
                 self.assertIn(f"/{cat.icon}", registered)
+            for doc_hint_icon in ("info", "lightbulb", "rule", "error", "keyboard_arrow_down"):
+                self.assertIn(f"/{doc_hint_icon}", registered)
+        theme_dir = REPO_ROOT / "vendor" / "akari-bot-docs-template" / "docs" / ".vitepress" / "theme"
+        if (theme_dir / "index.ts").is_file():
+            self.assertTrue((theme_dir / "components" / "content" / "DocHint.vue").is_file())
+            self.assertIn('app.component("DocHint", DocHint)', (theme_dir / "index.ts").read_text(encoding="utf-8"))
 
     def test_docs_gen_package_has_no_circular_imports(self):
         pkg_dir = SCRIPTS_DIR / "docs_gen"
@@ -374,6 +415,27 @@ title: "示例"
 
         cleaned = markdown.clean_docstring_summary("支持 ``on_ready``、<Client> 与 {{var}}。\n\n:param x: 忽略")
         self.assertEqual(cleaned, "支持 `on_ready`、&lt;Client&gt; 与 &#123;&#123;var&#125;&#125;。")
+        linked = markdown.clean_docstring_inline(
+            "抛出 :class:`~botpy.protocol.BadRequestError` 并调用 :meth:`send`。",
+            symbol_routes={"BadRequestError": "/api/badrequesterror"},
+        )
+        self.assertIn("[`BadRequestError`](/api/badrequesterror)", linked)
+        self.assertIn("`send`", linked)
+        self.assertNotIn(":class:", linked)
+        self.assertNotIn(":meth:", linked)
+
+        self.assertEqual(
+            markdown.join_wrapped_lines(["的帧中", "携带 ``suggest_prompt``。"]), "的帧中携带 ``suggest_prompt``。"
+        )
+        self.assertEqual(
+            markdown.join_wrapped_lines(["参数包括：", "（`a`、", "`b`）", "与", "English", "words。"]),
+            "参数包括：（`a`、`b`）与 English words。",
+        )
+        multiline_body = markdown.clean_docstring_body(
+            "第一行在中文词组\n继续拼接，\n第二行衔接 ``code``\n与后续文本。\n\n- 列表项第一行\n  继续说明。\n"
+        )
+        self.assertIn("第一行在中文词组继续拼接，第二行衔接 `code` 与后续文本。", multiline_body)
+        self.assertIn("- 列表项第一行继续说明。", multiline_body)
 
     def test_rewrite_markdown_links_in_memory(self):
         repo_root = Path("/virtual/repo").resolve()
@@ -413,63 +475,245 @@ title: "示例"
         self.assertIn("[查询](?tab=1)", rewritten)
         self.assertIn("`[不改](missing.md)`", rewritten)
 
-    def test_build_home_markdown_filters_unavailable_action_routes_and_renders_cards(self):
+    def test_rewrite_dochint_links_and_skip_code_or_comments(self):
+        repo_root = Path("/virtual/repo").resolve()
+        source_path = (repo_root / "docs" / "getting-started" / "quickstart.md").resolve()
+        route_map = {
+            (repo_root / "docs" / "getting-started" / "installation.md").resolve(): "/getting-started/installation",
+            (repo_root / "docs" / "messaging" / "sending-messages.md").resolve(): "/messaging/sending-messages",
+            (repo_root / "docs" / "README.md").resolve(): "/reference/doc-index",
+            (repo_root / "MIGRATION.md").resolve(): "/reference/migration",
+        }
+        image_map = {(repo_root / "docs" / "img" / "a.png").resolve(): "/assets/img/a.png"}
+        license_path = (repo_root / "LICENSE").resolve()
+
+        raw = (
+            "正文外链接 [保持原样](installation.md)。\n"
+            '<DocHint label="详情" kind="detail" text="参见 [安装](installation.md)、'
+            "[`Client`](../messaging/sending-messages.md#回复文本)、"
+            "[迁移](../../MIGRATION.md#env) 与 [许可](../../LICENSE)。\\n"
+            '行内代码 `[忽略](installation.md)` 保持原样。" />\n'
+            '<DocHint label="单引号" kind="tip" text=\'默认值 "auto"，参见 [索引](../README.md)。\' />\n'
+            "<DocHint\n"
+            '  label="多行"\n'
+            "  title=\"text='[不改](installation.md)'\"\n"
+            '  text="跨行参见 [发消息](../messaging/sending-messages.md)"\n'
+            "/>\n"
+            '| 字段 | 说明 <DocHint label="表格" kind="rule" '
+            'text="支持 `a \\| b`，参见 [安装](installation.md)。" /> |\n'
+            '行内代码 `<DocHint text="忽略 [安装](installation.md)" />`\n'
+            '<!-- <DocHint text="注释忽略 [安装](installation.md)" /> -->\n'
+            '```markdown\n<DocHint text="代码块忽略 [安装](installation.md)" />\n```\n'
+            '~~~~markdown\n```text\n<DocHint text="嵌套围栏忽略 [安装](installation.md)" />\n```\n~~~~\n'
+        )
+        only_hints = markdown.rewrite_dochint_links(
+            raw,
+            source_path,
+            repo_root,
+            route_map,
+            image_map,
+            "https://github.com/Teahouse-Studios/qq-botpy-sdk",
+            path_exists=lambda path: path == license_path,
+            path_is_dir=lambda _path: False,
+        )
+        self.assertIn("正文外链接 [保持原样](installation.md)。", only_hints)
+        self.assertIn("参见 [安装](/getting-started/installation)", only_hints)
+        self.assertIn("[`Client`](/messaging/sending-messages#回复文本)", only_hints)
+        self.assertIn("[迁移](/reference/migration#env)", only_hints)
+        self.assertIn("[许可](https://github.com/Teahouse-Studios/qq-botpy-sdk/blob/master/LICENSE)", only_hints)
+        self.assertIn("`[忽略](installation.md)`", only_hints)
+        self.assertIn("text='默认值 \"auto\"，参见 [索引](/reference/doc-index)。'", only_hints)
+        self.assertIn("title=\"text='[不改](installation.md)'\"", only_hints)
+        self.assertIn('text="跨行参见 [发消息](/messaging/sending-messages)"', only_hints)
+        self.assertIn("支持 `a \\| b`，参见 [安装](/getting-started/installation)。", only_hints)
+        self.assertIn('`<DocHint text="忽略 [安装](installation.md)" />`', only_hints)
+        self.assertIn('<!-- <DocHint text="注释忽略 [安装](installation.md)" /> -->', only_hints)
+        self.assertIn('<DocHint text="代码块忽略 [安装](installation.md)" />', only_hints)
+        self.assertIn('<DocHint text="嵌套围栏忽略 [安装](installation.md)" />', only_hints)
+
+        combined = markdown.rewrite_markdown_links(
+            "正文 [`Client`](installation.md)。\n"
+            '<DocHint label="提示" kind="tip">插槽 [发消息](../messaging/sending-messages.md)</DocHint>\n'
+            '<NoticeBox type="warning">\n\n警告 [索引](../README.md)。\n\n</NoticeBox>\n'
+            "<!-- [注释忽略](installation.md) -->\n"
+            '<DocHint label="细节" kind="detail" text="属性 [安装](installation.md)" />\n',
+            source_path,
+            repo_root,
+            route_map,
+            image_map,
+            "https://github.com/Teahouse-Studios/qq-botpy-sdk",
+        )
+        self.assertIn("正文 [`Client`](/getting-started/installation)。", combined)
+        self.assertIn('<DocHint label="提示" kind="tip">插槽 [发消息](/messaging/sending-messages)</DocHint>', combined)
+        self.assertIn("警告 [索引](/reference/doc-index)。", combined)
+        self.assertIn("<!-- [注释忽略](installation.md) -->", combined)
+        self.assertIn('text="属性 [安装](/getting-started/installation)"', combined)
+
+    def test_escape_vue_prose_preserves_dochint_and_noticebox(self):
+        hint_sample = (
+            '说明 <Client> 与 {{var}}。 <DocHint label="细节" kind="detail" text="默认 {\'a\': 1}、{{x}} 与 `<T>`。" />'
+        )
+        escaped_hint = markdown.escape_vue_prose(hint_sample)
+        self.assertEqual(
+            escaped_hint,
+            "说明 &lt;Client&gt; 与 &#123;&#123;var&#125;&#125;。 "
+            '<DocHint label="细节" kind="detail" text="默认 {\'a\': 1}、{{x}} 与 `<T>`。" />',
+        )
+
+        slot_sample = '<DocHint label="提示" kind="tip">使用 `code`、<Client> 与 {{var}}</DocHint>'
+        self.assertEqual(
+            markdown.escape_vue_prose(slot_sample),
+            '<DocHint label="提示" kind="tip">使用 `code`、&lt;Client&gt; 与 &#123;&#123;var&#125;&#125;</DocHint>',
+        )
+
+        notice_sample = '<NoticeBox type="warning" title="警告">禁止 <raw> 与 {{val}}，使用 `safe`。</NoticeBox>'
+        self.assertEqual(
+            markdown.escape_vue_prose(notice_sample),
+            '<NoticeBox type="warning" title="警告">'
+            "禁止 &lt;raw&gt; 与 &#123;&#123;val&#125;&#125;，使用 `safe`。"
+            "</NoticeBox>",
+        )
+
+    def test_strip_doc_hints_from_headings_and_description(self):
+        doc = (
+            '# 发送消息 <DocHint label="标题提示" kind="detail" text="不应进入标题。" />\n\n'
+            '<NoticeBox type="warning">\n\n'
+            "警告框内容不应成为页面摘要。\n\n"
+            "</NoticeBox>\n\n"
+            '使用 `message.reply()` 回复消息。 <DocHint label="上限" kind="limit" text="最多回复 5 次。" /> '
+            '<DocHint label="细节" kind="detail">插槽内容</DocHint>\n\n'
+            "## 二级标题 <DocHint\n"
+            '  label="跨行"\n'
+            '  text="同样剥离"\n'
+            "/>\n"
+        )
+        title, desc = markdown.extract_heading_and_description(doc, "fallback")
+        self.assertEqual(title, "发送消息")
+        self.assertEqual(desc, "使用 message.reply() 回复消息。")
+        headings = markdown.extract_headings(doc)
+        self.assertIn("发送消息", headings)
+        self.assertIn("二级标题", headings)
+        self.assertFalse(any("dochint" in item for item in headings))
+
+        inline_doc = "# 组件语法\n\n本文说明 `<DocHint />` 的写法。\n"
+        _, inline_desc = markdown.extract_heading_and_description(inline_doc, "fallback")
+        self.assertEqual(inline_desc, "本文说明 <DocHint /> 的写法。")
+
+    def test_docs_home_page_json_order_assets_and_icons(self):
         meta = ProjectMetadata(
             name="qq-botpy-sdk",
-            version="2.4.1",
+            version="2.9.0",
             description="desc",
             requires_python=">=3.10",
             dependencies=(),
             repository_url="https://github.com/Teahouse-Studios/qq-botpy-sdk",
             issues_url="https://github.com/Teahouse-Studios/qq-botpy-sdk/issues",
         )
-        readme = (
-            "# qq-botpy-sdk\n\n"
-            "简介句。\n\n"
-            "[![PyPI](https://img.shields.io/pypi/v/qq-botpy-sdk)](https://pypi.org/)\n\n"
-            "## 章节\n\n正文。\n"
-        )
-        title, lead, content = markdown.build_home_markdown(
-            readme,
+        all_routes = {
+            "/",
+            "/getting-started/installation",
+            "/getting-started/quickstart",
+            "/getting-started/configuration",
+            "/messaging/receiving-events",
+            "/middleware/pipeline",
+            "/features/group-management",
+            "/production/gateway",
+            "/production/error-handling",
+            "/api/",
+            "/reference/local-testing",
+            "/reference/migration",
+            "/reference/examples",
+        }
+        page = home.render_home_page(
             meta,
-            "/qq-botpy-sdk/",
-            page_count=3,
-            api_module_count=1,
-            available_routes={"/api/"},
-        )
-        self.assertEqual(title, "qq-botpy-sdk")
-        self.assertEqual(lead, "简介句。")
-        self.assertIn('href="/qq-botpy-sdk/api/"', content)
-        self.assertNotIn("getting-started/quickstart", content)
-        self.assertNotIn("<m3e-card", content)
-        self.assertNotIn("img.shields.io", content)
-        self.assertIn("</div>\n\n## 章节", content)
-
-        _, _, full_content = markdown.build_home_markdown(
-            readme,
-            meta,
-            "/qq-botpy-sdk/",
-            page_count=39,
+            config.default_site_config(),
+            guide_page_count=31,
+            api_page_count=393,
             api_module_count=82,
-            available_routes={
-                "/getting-started/installation",
-                "/getting-started/quickstart",
-                "/messaging/receiving-events",
-                "/middleware/pipeline",
-                "/production/gateway",
-                "/api/",
-                "/reference/migration",
-            },
+            available_routes=all_routes,
         )
-        self.assertIn('href="/qq-botpy-sdk/getting-started/quickstart"', full_content)
-        self.assertIn(
-            '<m3e-card variant="outlined" actionable href="/qq-botpy-sdk/getting-started/installation">', full_content
+        self.assertEqual(page.dest_rel, "index.md")
+        self.assertEqual(page.route, "/")
+        self.assertIn("<DocsHome />", page.content)
+        self.assertIn("toc: false", page.content)
+        self.assertIn("outline: false", page.content)
+        self.assertNotIn("pip install", page.content)
+        self.assertNotIn("img.shields.io", page.content)
+        self.assertNotIn("从这里开始", page.content)
+        self.assertNotIn("阅读路径", page.content)
+        self.assertNotIn("首次使用", page.content)
+        self.assertNotIn("深入开发", page.content)
+
+        home_line = next(line for line in page.content.splitlines() if line.startswith("home: "))
+        data = json.loads(json.loads(home_line[len("home: ") :]))
+        self.assertNotIn("actions", data)
+        self.assertNotIn("roles", data)
+        self.assertNotIn("start", data["sections"])
+        self.assertEqual(data["topics"][0]["href"], "/getting-started/installation")
+        self.assertEqual(data["topics"][-1]["href"], "/api/")
+        self.assertEqual([stat["value"] for stat in data["stats"]], ["v2.9.0", "31", "393", "82"])
+        self.assertEqual(data["sections"]["searchPlaceholder"], "搜索文档")
+        self.assertEqual(data["sections"]["topics"]["title"], "按主题浏览")
+        self.assertEqual(data["sections"]["contributeLabel"], "参与贡献")
+        self.assertEqual(
+            [topic["title"] for topic in data["topics"]],
+            ["起步指南", "消息收发", "中间件", "平台功能", "生产部署", "API 参考"],
         )
-        self.assertIn(
-            '<m3e-card variant="outlined" actionable href="/qq-botpy-sdk/messaging/receiving-events">', full_content
+        self.assertEqual([card["title"] for card in data["contribute"]["cards"]], ["参与贡献", "本机开发"])
+        for topic in data["topics"]:
+            self.assertNotIn("与", topic["title"])
+        for card in data["contribute"]["cards"]:
+            self.assertNotIn("与测试", card["title"])
+            self.assertNotIn("与开发", card["title"])
+            for link in card["links"]:
+                self.assertNotIn("与", link["label"])
+
+        assets = home.build_home_assets()
+        for svg_content in assets.values():
+            self.assertNotIn("与", svg_content)
+        theme_files = home.build_home_theme_files()
+        self.assertIn("components/content/DocsHome.vue", theme_files)
+        docs_home_vue = theme_files["components/content/DocsHome.vue"]
+        self.assertNotIn("akari-home__actions", docs_home_vue)
+        self.assertNotIn("HomeAction", docs_home_vue)
+        self.assertNotIn("home.actions", docs_home_vue)
+        self.assertNotIn("HomeRole", docs_home_vue)
+        self.assertNotIn("home.roles", docs_home_vue)
+        self.assertNotIn("sections.start", docs_home_vue)
+        self.assertNotIn("akari-home-start", docs_home_vue)
+        self.assertNotIn("akari-home__roles", docs_home_vue)
+        self.assertNotIn("akari-home__role", docs_home_vue)
+        self.assertNotIn("akari-home__step-badge", docs_home_vue)
+        self.assertNotIn("从这里开始", docs_home_vue)
+        self.assertNotIn("首次使用", docs_home_vue)
+        self.assertNotIn("深入开发", docs_home_vue)
+        self.assertNotIn("<m3e-button", docs_home_vue)
+        self.assertIn("<SearchDock", docs_home_vue)
+        self.assertIn('variant="aurora"', docs_home_vue)
+        self.assertIn('texture="none"', docs_home_vue)
+        self.assertIn(':grid="0"', docs_home_vue)
+        self.assertNotIn('variant="silk"', docs_home_vue)
+        self.assertNotIn('variant="mesh"', docs_home_vue)
+        self.assertNotIn("akari-fluid-wall__grid", docs_home_vue)
+        routes, referenced_assets = home.collect_home_targets(data)
+        self.assertTrue(routes.issubset(all_routes))
+        self.assertTrue(referenced_assets.issubset({f"/{key}" for key in assets}))
+        self.assertEqual(
+            home.collect_home_icons({}),
+            frozenset({"arrow_forward", "open_in_new", "description", "code", "article"}),
         )
-        self.assertIn('<m3e-card variant="outlined" actionable href="/qq-botpy-sdk/middleware/pipeline">', full_content)
-        self.assertIn('<m3e-card variant="outlined" actionable href="/qq-botpy-sdk/production/gateway">', full_content)
+
+        icons_ts = REPO_ROOT / "vendor" / "akari-bot-docs-template" / "docs" / ".vitepress" / "theme" / "icons.ts"
+        if icons_ts.is_file():
+            registered = icons_ts.read_text(encoding="utf-8")
+            for icon_name in home.collect_home_icons(data):
+                self.assertIn(f"/{icon_name}", registered)
+
+        filtered = home.build_home_data(meta, available_routes={"/api/"})
+        self.assertNotIn("actions", filtered)
+        self.assertNotIn("roles", filtered)
+        self.assertNotIn("start", filtered["sections"])
+        self.assertEqual([item["href"] for item in filtered["topics"]], ["/api/"])
 
 
 class LinkCheckerTests(unittest.TestCase):
@@ -527,6 +771,112 @@ class LinkCheckerTests(unittest.TestCase):
             ],
         )
 
+    def test_validate_pages_checks_home_frontmatter_json_links_and_assets(self):
+        payload = json.dumps(
+            {
+                "topics": [
+                    {"href": "/api/", "image": "/home/ok.svg"},
+                    {"href": "/api/", "image": "/home/missing.svg"},
+                ],
+                "contribute": {
+                    "cards": [
+                        {
+                            "logo": "/home/ok.svg",
+                            "links": [
+                                {"label": "ok", "href": "/getting-started/installation"},
+                                {"label": "bad", "href": "/missing-route"},
+                            ],
+                        }
+                    ]
+                },
+            },
+            ensure_ascii=False,
+        )
+        pages = [
+            RenderedPage(
+                dest_rel="index.md",
+                route="/",
+                title="首页",
+                description="",
+                category="",
+                content=f"---\nhome: {json.dumps(payload, ensure_ascii=False)}\n---\n\n<DocsHome />\n",
+                headings=frozenset(),
+            ),
+            RenderedPage(
+                dest_rel="getting-started/installation.md",
+                route="/getting-started/installation",
+                title="安装",
+                description="",
+                category="getting-started",
+                content="# 安装\n",
+                headings=frozenset({"安装"}),
+            ),
+            RenderedPage(
+                dest_rel="api/index.md",
+                route="/api/",
+                title="API 导出索引",
+                description="",
+                category="api",
+                content="# API 导出索引\n",
+                headings=frozenset({"api-导出索引"}),
+            ),
+        ]
+        issues = link_checker.validate_pages(pages, asset_paths={"/home/ok.svg"}, base="/")
+        self.assertEqual([issue.target for issue in issues], ["/home/missing.svg", "/missing-route"])
+
+    def test_validate_pages_checks_dochint_attributes_and_slots(self):
+        pages = [
+            RenderedPage(
+                dest_rel="getting-started/quickstart.md",
+                route="/getting-started/quickstart",
+                title="快速开始",
+                description="",
+                category="getting-started",
+                content=(
+                    "# 快速开始\n\n"
+                    "## 安装\n\n"
+                    '有效角标 <DocHint label="细节" kind="detail" '
+                    'text="参见 [`安装`](/getting-started/installation#步骤) 与 `[忽略](/nope)`。" />\n'
+                    '断链角标 <DocHint label="规则" kind="rule" '
+                    'text="无效路由 [缺页](/getting-started/missing) 与 '
+                    '[坏锚点](/getting-started/installation#无此节)。" />\n'
+                    "<DocHint\n"
+                    '  label="跨行"\n'
+                    '  text="相对断链 [缺页](../missing.md)\n页内坏锚点 [跳](#不存在)"\n'
+                    "/>\n"
+                    '<DocHint label="插槽" kind="tip">插槽 [断链](/slot-missing)</DocHint>\n'
+                    '<NoticeBox type="warning">\n\n警告框 [坏链](/notice-missing)\n\n</NoticeBox>\n'
+                    '行内 `<DocHint text="[忽略](/code-missing)" />`\n'
+                    '<!-- <DocHint text="[注释忽略](/comment-missing)" /> -->\n'
+                    "```markdown\n"
+                    '<DocHint text="[代码块忽略](/fence-missing)" />\n'
+                    "```\n"
+                ),
+                headings=frozenset({"快速开始", "安装"}),
+            ),
+            RenderedPage(
+                dest_rel="getting-started/installation.md",
+                route="/getting-started/installation",
+                title="安装",
+                description="",
+                category="getting-started",
+                content="# 安装\n\n## 步骤\n",
+                headings=frozenset({"安装", "步骤"}),
+            ),
+        ]
+        issues = link_checker.validate_pages(pages, base="/qq-botpy-sdk/")
+        self.assertEqual(
+            [(item.lineno, item.target) for item in issues],
+            [
+                (6, "/getting-started/missing"),
+                (6, "/getting-started/installation#无此节"),
+                (9, "../missing.md"),
+                (10, "#不存在"),
+                (12, "/slot-missing"),
+                (15, "/notice-missing"),
+            ],
+        )
+
 
 class ApiExtractorAndRendererTests(unittest.TestCase):
     def test_api_extractor_extracts_clean_models_without_html_escaping(self):
@@ -581,7 +931,70 @@ class ApiExtractorAndRendererTests(unittest.TestCase):
             self.assertEqual([m.name for m in classes["BotAPI"].methods], ["get_guild"])
             self.assertEqual(classes["BotAPI"].bases, ())
 
-    def test_api_renderer_renders_in_memory_models_with_vue_escaping(self):
+    def test_api_extractor_parses_sphinx_docstrings_attributes_and_reexports(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo_root = Path(tmp) / "repo"
+            (repo_root / "botpy" / "protocol").mkdir(parents=True, exist_ok=True)
+            (repo_root / "botpy" / "__init__.py").write_text(
+                '_LAZY_EXPORTS = {"Client": (".client", "Client")}\n__all__ = tuple(sorted(_LAZY_EXPORTS.keys()))\n',
+                encoding="utf-8",
+            )
+            (repo_root / "botpy" / "client.py").write_text(
+                '''"""客户端核心入口。"""
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class MediaConfig:
+    """媒体分组配置。"""
+
+    max_size: int = 1024  # 最大字节数。
+
+
+class Client:
+    """机器人客户端。"""
+
+    def __init__(self, timeout: float = 5.0) -> None:
+        """初始化客户端。
+
+        :param timeout: 请求超时时间（秒）。
+        :raises ValueError: 超时为负数时抛出。
+        """
+
+    async def send(self, target: str, content: str = "") -> dict:
+        """发送消息。
+
+        :param target: 目标会话标识。
+        :param content: 消息文本，
+            继续说明并支持 ``markdown``。
+        :return: 开放平台返回的
+            响应字典。
+        :raises RuntimeError: 通道未就绪时抛出。
+        """
+        return {}
+''',
+                encoding="utf-8",
+            )
+
+            modules = api_extractor.extract_api_modules(repo_root, config.default_site_config())
+            self.assertEqual([mod.module_name for mod in modules], ["botpy.client"])
+            classes = {cls.name: cls for cls in modules[0].classes}
+            self.assertEqual(classes["Client"].import_paths, ("botpy", "botpy.client"))
+            self.assertEqual(classes["MediaConfig"].attributes[0].name, "max_size")
+            self.assertEqual(classes["MediaConfig"].attributes[0].default, "1024")
+            self.assertEqual(classes["MediaConfig"].attributes[0].description, "最大字节数。")
+
+            methods = {item.name: item for item in classes["Client"].methods}
+            self.assertEqual(methods["__init__"].parameters[0].name, "timeout")
+            self.assertEqual(methods["__init__"].parameters[0].description, "请求超时时间（秒）。")
+            self.assertEqual(methods["__init__"].raises[0].exception, "ValueError")
+            self.assertEqual(methods["send"].parameters[1].description, "消息文本，继续说明并支持 ``markdown``。")
+            self.assertEqual(methods["send"].return_type, "dict")
+            self.assertEqual(methods["send"].return_description, "开放平台返回的响应字典。")
+            self.assertEqual(methods["send"].raises[0].exception, "RuntimeError")
+
+    def test_api_renderer_renders_single_page_per_api_with_disambiguation_and_sphinx_parsing(self):
         meta = ProjectMetadata(
             name="qq-botpy-sdk",
             version="2.9.0",
@@ -592,7 +1005,7 @@ class ApiExtractorAndRendererTests(unittest.TestCase):
             issues_url="https://github.com/Teahouse-Studios/qq-botpy-sdk/issues",
         )
         site_cfg = config.default_site_config()
-        module = ApiModule(
+        core_module = ApiModule(
             module_name="botpy.client",
             relative_path="botpy/client.py",
             section="core",
@@ -602,20 +1015,140 @@ class ApiExtractorAndRendererTests(unittest.TestCase):
                     name="Client",
                     bases=("BaseClient",),
                     summary="处理 ``on_ready`` 与 <raw> 事件。",
-                    methods=(ApiMember("start", "async def start(self) -> None", "启动连接。"),),
+                    methods=(
+                        ApiMember(
+                            "__init__",
+                            "def __init__(self, timeout: float = 5.0) -> None",
+                            "初始化客户端。",
+                            parameters=(ApiParameter("timeout", "float", "5.0", "超时秒数。"),),
+                            raises=(ApiRaise("ValueError", "超时小于 0 时抛出。"),),
+                        ),
+                        ApiMember(
+                            "start",
+                            "async def start(self, appid: str) -> dict",
+                            "启动连接并抛出 :class:`~botpy.protocol.BadRequestError`。",
+                            parameters=(ApiParameter("appid", "str", "", "机器人应用编号。"),),
+                            return_type="dict",
+                            return_description="握手结果字典。",
+                            raises=(ApiRaise("BadRequestError", "鉴权参数无效时抛出。"),),
+                        ),
+                    ),
+                    attributes=(ApiAttribute("timeout", "float", "5.0", "默认超时时间。"),),
+                    import_paths=("botpy", "botpy.client"),
+                ),
+                ApiClass(
+                    name="Message",
+                    bases=(),
+                    summary="核心消息对象。",
+                    methods=(),
+                    import_paths=("botpy.client",),
                 ),
             ),
-            functions=(ApiMember("create_client", "def create_client() -> Client", "构造客户端。"),),
-            constants=(ApiConstant("DEFAULT_TIMEOUT", "float", "5.0"),),
+            functions=(
+                ApiMember(
+                    "create_client",
+                    "def create_client(timeout: float = 5.0) -> Client",
+                    "构造客户端。",
+                    parameters=(ApiParameter("timeout", "float", "5.0", "超时时间。"),),
+                    return_type="Client",
+                    return_description="新建的客户端实例。",
+                    kind="function",
+                ),
+            ),
+            constants=(ApiConstant("DEFAULT_TIMEOUT", "float", "5.0", "默认请求超时时间。"),),
+            symbol_imports={"create_client": ("botpy", "botpy.client")},
+        )
+        types_module = ApiModule(
+            module_name="botpy.types.message",
+            relative_path="botpy/types/message.py",
+            section="types",
+            summary="消息类型定义。",
+            classes=(
+                ApiClass(
+                    name="Message",
+                    bases=("TypedDict",),
+                    summary="开放平台消息结构。",
+                    methods=(),
+                    attributes=(ApiAttribute("content", "str", "", "文本正文。"),),
+                    import_paths=("botpy.types.message",),
+                ),
+            ),
+            functions=(),
+        )
+        protocol_module = ApiModule(
+            module_name="botpy.protocol.errors",
+            relative_path="botpy/protocol/errors.py",
+            section="protocol",
+            summary="协议异常。",
+            classes=(
+                ApiClass(
+                    name="BadRequestError",
+                    bases=("RuntimeError",),
+                    summary="请求参数错误。",
+                    methods=(),
+                    import_paths=("botpy.protocol", "botpy.protocol.errors"),
+                ),
+            ),
+            functions=(),
         )
 
-        pages = api_renderer.render_api_pages(meta, [module], site_cfg)
-        self.assertEqual([page.route for page in pages], ["/api/", "/api/core"])
-        self.assertIn("&lt;Client&gt;", pages[0].content)
-        self.assertIn("&#123;&#123;placeholder&#125;&#125;", pages[1].content)
-        self.assertIn("`on_ready`", pages[1].content)
-        self.assertIn("DEFAULT_TIMEOUT: float = 5.0", pages[1].content)
-        self.assertIn("botpy-client", pages[1].headings)
+        pages = api_renderer.render_api_pages(meta, [core_module, types_module, protocol_module], site_cfg)
+        by_route = {page.route: page for page in pages}
+        self.assertIn("/api/", by_route)
+        self.assertIn("/api/client", by_route)
+        self.assertIn("/api/message", by_route)
+        self.assertIn("/api/types-message-message", by_route)
+        self.assertIn("/api/badrequesterror", by_route)
+        self.assertIn("/api/create-client", by_route)
+        self.assertIn("/api/core-constants", by_route)
+        self.assertNotIn("/api/core", by_route)
+        self.assertNotIn("/api/protocol", by_route)
+
+        index_page = by_route["/api/"]
+        self.assertEqual(index_page.group, "")
+        self.assertEqual(index_page.title, "API 导出索引")
+        self.assertIn("## 运行环境", index_page.content)
+        self.assertNotIn("## 版本与环境", index_page.content)
+        self.assertIn("[模块常量](/api/core-constants)", index_page.content)
+        self.assertNotIn("常量与类型别名", index_page.content)
+        self.assertIn("&lt;Client&gt;", index_page.content)
+        self.assertIn("&#123;&#123;placeholder&#125;&#125;", index_page.content)
+        self.assertIn("[`Client`](/api/client)", index_page.content)
+        self.assertIn("[`Message`](/api/types-message-message)", index_page.content)
+        self.assertNotIn("](/api/core#", index_page.content)
+
+        client_page = by_route["/api/client"]
+        self.assertEqual(client_page.group, "core")
+        self.assertIn("outline: [2, 4]", client_page.content)
+        self.assertIn("## 属性", client_page.content)
+        self.assertNotIn("## 属性与字段", client_page.content)
+        self.assertIn("from botpy import Client", client_page.content)
+        self.assertIn("`on_ready`", client_page.content)
+        self.assertIn("&lt;raw&gt;", client_page.content)
+        self.assertIn("[`BadRequestError`](/api/badrequesterror)", client_page.content)
+        self.assertIn("- `appid`（`str`）：机器人应用编号。", client_page.content)
+        self.assertIn("- `dict`：握手结果字典。", client_page.content)
+        self.assertIn("- [`BadRequestError`](/api/badrequesterror)：鉴权参数无效时抛出。", client_page.content)
+        self.assertNotIn(":param", client_page.content)
+        self.assertNotIn(":class:", client_page.content)
+
+        fn_page = by_route["/api/create-client"]
+        self.assertEqual(fn_page.group, "core")
+        self.assertIn("from botpy import create_client", fn_page.content)
+        self.assertIn("- `timeout`（`float`，默认 `5.0`）：超时时间。", fn_page.content)
+
+        const_page = by_route["/api/core-constants"]
+        self.assertEqual(const_page.group, "core")
+        self.assertEqual(const_page.title, "模块常量")
+        self.assertIn("# 核心客户端 · 模块常量", const_page.content)
+        self.assertNotIn("常量与类型别名", const_page.content)
+        self.assertIn("DEFAULT_TIMEOUT: float = 5.0", const_page.content)
+        self.assertIn("默认请求超时时间。", const_page.content)
+
+        disambiguated_page = by_route["/api/types-message-message"]
+        self.assertEqual(disambiguated_page.group, "types")
+        self.assertIn('title: "Message · botpy.types.message"', disambiguated_page.content)
+        self.assertIn("from botpy.types.message import Message", disambiguated_page.content)
 
 
 class VitePressAdapterTests(unittest.TestCase):
@@ -694,16 +1227,39 @@ class VitePressAdapterTests(unittest.TestCase):
                     {"text": "额外页面", "link": "/framework/extra"},
                 ),
                 "production": ({"text": "WebSocket 网关", "link": "/production/gateway"},),
+                "api": (
+                    {"text": "API 导出索引", "link": "/api/"},
+                    {"text": "Client", "link": "/api/client", "group": "core"},
+                    {"text": "ApiClient", "link": "/api/apiclient", "group": "protocol"},
+                ),
             },
         )
 
         sidebar = vitepress.build_sidebar_items(site_cfg, bundle.nav_by_category)
-        messaging_cat = next(item for item in sidebar if item.get("text") == "消息与媒体")
+        api_cat = next(item for item in sidebar if item.get("text") == "API 参考")
+        self.assertTrue(api_cat["collapsed"])
+        self.assertEqual(
+            api_cat["items"],
+            [
+                {"text": "API 导出索引", "link": "/api/"},
+                {
+                    "text": "核心客户端",
+                    "collapsed": True,
+                    "items": [{"text": "Client", "link": "/api/client"}],
+                },
+                {
+                    "text": "协议层",
+                    "collapsed": True,
+                    "items": [{"text": "ApiClient", "link": "/api/apiclient"}],
+                },
+            ],
+        )
+        messaging_cat = next(item for item in sidebar if item.get("text") == "消息收发")
         self.assertEqual(
             messaging_cat["items"],
             [
                 {
-                    "text": "消息与交互",
+                    "text": "消息处理",
                     "collapsed": False,
                     "items": [{"text": "接收事件", "link": "/messaging/receiving-events"}],
                 },
@@ -714,7 +1270,7 @@ class VitePressAdapterTests(unittest.TestCase):
                 },
             ],
         )
-        framework_cat = next(item for item in sidebar if item.get("text") == "框架与能力")
+        framework_cat = next(item for item in sidebar if item.get("text") == "功能扩展")
         self.assertEqual(
             framework_cat["items"],
             [
@@ -727,13 +1283,21 @@ class VitePressAdapterTests(unittest.TestCase):
             ],
         )
 
+        footer_groups = vitepress.build_footer_links(bundle.nav_by_category, meta)
+        self.assertEqual(
+            [group["title"] for group in footer_groups],
+            ["起步", "生产部署", "参考资料", "开源社区"],
+        )
+
         config_text = vitepress.render_vitepress_config(bundle, theme, site_cfg)
         self.assertIn('"base": "/qq-botpy-sdk/"', config_text)
         self.assertIn('"version": "v2.9.0"', config_text)
         self.assertIn('"ignoreDeadLinks": false', config_text)
         self.assertIn('"link": "/messaging/receiving-events"', config_text)
-        self.assertIn('"text": "消息与交互"', config_text)
+        self.assertIn('"text": "消息处理"', config_text)
         self.assertIn('"text": "媒体处理"', config_text)
+        self.assertIn('"title": "参考资料"', config_text)
+        self.assertIn('"title": "开源社区"', config_text)
         self.assertNotIn('"group":', config_text)
         self.assertIn("akariMarkdown(md, { remoteImageSize: false })", config_text)
         self.assertIn("transformHtml: akariTransformHtml", config_text)
@@ -812,6 +1376,382 @@ class BuilderTests(unittest.TestCase):
             builder.run_vitepress_build(vp_bin, src_dir, out_dir, tmp_path, runner=ok_runner)
             self.assertTrue((out_dir / "index.html").is_file())
 
+    def test_run_vitepress_dev_forwards_args_and_handles_keyboard_interrupt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            vp_bin = tmp_path / "vitepress.js"
+            src_dir = tmp_path / "src"
+            captured: list[tuple[list[str], Path | None]] = []
+
+            def ok_runner(argv, cwd):
+                captured.append((list(argv), cwd))
+                return subprocess.CompletedProcess(list(argv), 0, "", "")
+
+            code = builder.run_vitepress_dev(
+                vp_bin,
+                src_dir,
+                tmp_path,
+                host="0.0.0.0",
+                port=6173,
+                runner=ok_runner,
+            )
+            self.assertEqual(code, 0)
+            self.assertEqual(len(captured), 1)
+            cmd, cwd = captured[0]
+            self.assertEqual(cwd, tmp_path.resolve())
+            self.assertEqual(
+                cmd[1:],
+                [str(vp_bin), "dev", str(src_dir.resolve()), "--host", "0.0.0.0", "--port", "6173"],
+            )
+
+            def fail_runner(argv, _cwd):
+                return subprocess.CompletedProcess(list(argv), 2, "", "")
+
+            self.assertEqual(builder.run_vitepress_dev(vp_bin, src_dir, tmp_path, runner=fail_runner), 2)
+
+            def interrupt_runner(_argv, _cwd):
+                raise KeyboardInterrupt
+
+            self.assertEqual(builder.run_vitepress_dev(vp_bin, src_dir, tmp_path, runner=interrupt_runner), 0)
+
+    def test_run_vitepress_preview_validates_index_links_dist_and_handles_interrupt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            vp_bin = tmp_path / "vitepress.js"
+            src_dir = tmp_path / "src"
+            (src_dir / ".vitepress").mkdir(parents=True)
+            out_dir = tmp_path / "site"
+
+            def noop_runner(argv, _cwd):
+                return subprocess.CompletedProcess(list(argv), 0, "", "")
+
+            with self.assertRaises(DocsGenerationError):
+                builder.run_vitepress_preview(vp_bin, src_dir, out_dir, tmp_path, runner=noop_runner)
+
+            out_dir.mkdir(parents=True)
+            (out_dir / "index.html").write_text("<html></html>", encoding="utf-8")
+            observed: list[tuple[list[str], Path | None, bool, Path]] = []
+
+            def inspect_runner(argv, cwd):
+                dist_link = src_dir.resolve() / ".vitepress" / "dist"
+                observed.append((list(argv), cwd, dist_link.is_symlink(), dist_link.resolve()))
+                return subprocess.CompletedProcess(list(argv), 0, "", "")
+
+            code = builder.run_vitepress_preview(
+                vp_bin,
+                src_dir,
+                out_dir,
+                tmp_path,
+                host="127.0.0.1",
+                port=4273,
+                base="/qq-botpy-sdk/",
+                runner=inspect_runner,
+            )
+            self.assertEqual(code, 0)
+            self.assertEqual(len(observed), 1)
+            cmd, cwd, is_link, link_target = observed[0]
+            self.assertEqual(cwd, tmp_path.resolve())
+            self.assertEqual(
+                cmd[1:],
+                [str(vp_bin), "preview", str(src_dir.resolve()), "--port", "4273", "--base", "/qq-botpy-sdk/"],
+            )
+            self.assertNotIn("--outDir", cmd)
+            self.assertTrue(is_link)
+            self.assertEqual(link_target, out_dir.resolve())
+            self.assertFalse((src_dir / ".vitepress" / "dist").exists())
+
+            def interrupt_runner(_argv, _cwd):
+                raise KeyboardInterrupt
+
+            self.assertEqual(
+                builder.run_vitepress_preview(vp_bin, src_dir, out_dir, tmp_path, runner=interrupt_runner),
+                0,
+            )
+            self.assertFalse((src_dir / ".vitepress" / "dist").exists())
+
+            def fail_runner(argv, _cwd):
+                return subprocess.CompletedProcess(list(argv), 3, "", "")
+
+            self.assertEqual(
+                builder.run_vitepress_preview(vp_bin, src_dir, out_dir, tmp_path, runner=fail_runner),
+                3,
+            )
+            self.assertFalse((src_dir / ".vitepress" / "dist").exists())
+
+            existing_dist = src_dir / ".vitepress" / "dist"
+            existing_dist.mkdir(parents=True)
+            with self.assertRaises(DocsGenerationError):
+                builder.run_vitepress_preview(vp_bin, src_dir, out_dir, tmp_path, runner=noop_runner)
+            self.assertTrue(existing_dist.is_dir())
+
+    def test_dev_site_generates_prepares_toolchain_and_runs_dev(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            repo_root = tmp_path / "repo"
+            theme_root = tmp_path / "theme"
+            work_dir = tmp_path / "work"
+            fake_modules = tmp_path / "node_modules"
+            vp_script = fake_modules / "vitepress" / "bin" / "vitepress.js"
+            vp_script.parent.mkdir(parents=True)
+            vp_script.write_text("// fake vitepress\n", encoding="utf-8")
+            _create_sample_repo(repo_root)
+            _create_fake_theme(theme_root)
+            calls: list[list[str]] = []
+
+            def fake_runner(argv, _cwd):
+                cmd = list(argv)
+                calls.append(cmd)
+                if "--version" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, "v22.14.0\n", "")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            summary, exit_code = builder.dev_site(
+                repo_root,
+                theme_root,
+                work_dir,
+                base="/",
+                host="127.0.0.1",
+                port=5179,
+                offline=True,
+                node_modules_dir=fake_modules,
+                runner=fake_runner,
+            )
+            self.assertEqual(exit_code, 0)
+            self.assertEqual(summary.base, "/")
+            config_mts = (work_dir / "src" / ".vitepress" / "config.mts").read_text(encoding="utf-8")
+            self.assertIn('"base": "/"', config_mts)
+            dev_calls = [cmd for cmd in calls if "dev" in cmd]
+            self.assertEqual(len(dev_calls), 1)
+            self.assertEqual(
+                dev_calls[0][2:],
+                ["dev", str((work_dir / "src").resolve()), "--host", "127.0.0.1", "--port", "5179"],
+            )
+
+    def test_preview_site_default_build_and_skip_build(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            repo_root = tmp_path / "repo"
+            theme_root = tmp_path / "theme"
+            work_dir = tmp_path / "work"
+            fake_modules = tmp_path / "node_modules"
+            vp_script = fake_modules / "vitepress" / "bin" / "vitepress.js"
+            vp_script.parent.mkdir(parents=True)
+            vp_script.write_text("// fake vitepress\n", encoding="utf-8")
+            _create_sample_repo(repo_root)
+            _create_fake_theme(theme_root)
+            calls: list[list[str]] = []
+
+            def fake_runner(argv, _cwd):
+                cmd = list(argv)
+                calls.append(cmd)
+                if "--version" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, "v22.14.0\n", "")
+                if "build" in cmd:
+                    out_idx = cmd.index("--outDir") + 1
+                    built_dir = Path(cmd[out_idx])
+                    built_dir.mkdir(parents=True, exist_ok=True)
+                    (built_dir / "index.html").write_text("<html></html>", encoding="utf-8")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            summary, out_dir, exit_code = builder.preview_site(
+                repo_root,
+                theme_root,
+                work_dir,
+                base="/",
+                port=4179,
+                offline=True,
+                node_modules_dir=fake_modules,
+                runner=fake_runner,
+            )
+            self.assertIsNotNone(summary)
+            assert summary is not None
+            self.assertEqual(summary.base, "/")
+            self.assertEqual(out_dir, (work_dir / "site").resolve())
+            self.assertEqual(exit_code, 0)
+            build_indices = [idx for idx, cmd in enumerate(calls) if "build" in cmd]
+            preview_indices = [idx for idx, cmd in enumerate(calls) if "preview" in cmd]
+            self.assertEqual(len(build_indices), 1)
+            self.assertEqual(len(preview_indices), 1)
+            self.assertLess(build_indices[0], preview_indices[0])
+            self.assertEqual(
+                calls[preview_indices[0]][2:],
+                ["preview", str((work_dir / "src").resolve()), "--port", "4179", "--base", "/"],
+            )
+
+            calls.clear()
+            prebuilt_dir = tmp_path / "prebuilt"
+            prebuilt_dir.mkdir()
+            (prebuilt_dir / "index.html").write_text("<html></html>", encoding="utf-8")
+            skipped_summary, skipped_out, skipped_code = builder.preview_site(
+                repo_root,
+                theme_root,
+                work_dir,
+                out_dir=prebuilt_dir,
+                base="/qq-botpy-sdk/",
+                port=4180,
+                offline=True,
+                node_modules_dir=fake_modules,
+                skip_build=True,
+                runner=fake_runner,
+            )
+            self.assertIsNone(skipped_summary)
+            self.assertEqual(skipped_out, prebuilt_dir.resolve())
+            self.assertEqual(skipped_code, 0)
+            self.assertFalse(any("build" in cmd for cmd in calls))
+            preview_calls = [cmd for cmd in calls if "preview" in cmd]
+            self.assertEqual(len(preview_calls), 1)
+            self.assertEqual(
+                preview_calls[0][2:],
+                ["preview", str((work_dir / "src").resolve()), "--port", "4180", "--base", "/qq-botpy-sdk/"],
+            )
+
+
+class CliTests(unittest.TestCase):
+    def test_parser_defaults_for_all_subcommands(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("DOCS_BASE", None)
+            os.environ.pop("QQ_BOTPY_DOCS_BASE", None)
+            parser = cli.build_parser()
+
+            gen_args = parser.parse_args(["generate"])
+            build_args = parser.parse_args(["build"])
+            dev_args = parser.parse_args(["dev"])
+            preview_args = parser.parse_args(["preview"])
+
+            self.assertEqual(gen_args.base, "/qq-botpy-sdk/")
+            self.assertEqual(build_args.base, "/qq-botpy-sdk/")
+            self.assertEqual(dev_args.base, "/")
+            self.assertEqual(dev_args.host, "127.0.0.1")
+            self.assertEqual(dev_args.port, 5173)
+            self.assertFalse(dev_args.offline)
+            self.assertIsNone(dev_args.node_modules_dir)
+            self.assertEqual(preview_args.base, "/")
+            self.assertEqual(preview_args.host, "127.0.0.1")
+            self.assertEqual(preview_args.port, 4173)
+            self.assertIsNone(preview_args.out_dir)
+            self.assertFalse(preview_args.offline)
+            self.assertIsNone(preview_args.node_modules_dir)
+            self.assertFalse(preview_args.skip_build)
+
+        with mock.patch.dict(os.environ, {"DOCS_BASE": "/custom-base/"}, clear=False):
+            parser = cli.build_parser()
+            self.assertEqual(parser.parse_args(["generate"]).base, "/custom-base/")
+            self.assertEqual(parser.parse_args(["build"]).base, "/custom-base/")
+            self.assertEqual(parser.parse_args(["dev"]).base, "/")
+            self.assertEqual(parser.parse_args(["preview"]).base, "/")
+            self.assertEqual(parser.parse_args(["dev", "--base", "/qq-botpy-sdk/"]).base, "/qq-botpy-sdk/")
+            self.assertEqual(parser.parse_args(["preview", "--base", "/qq-botpy-sdk/"]).base, "/qq-botpy-sdk/")
+
+    def test_cli_dev_and_preview_dispatch_and_url_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            repo_root = tmp_path / "repo"
+            theme_root = tmp_path / "theme"
+            work_dir = tmp_path / "work"
+            out_dir = tmp_path / "site"
+            modules_dir = tmp_path / "node_modules"
+
+            dev_calls: list[dict[str, object]] = []
+
+            def fake_dev_site(*args, **kwargs):
+                dev_calls.append({"args": args, "kwargs": kwargs})
+                return (mock.sentinel.summary, 0)
+
+            buf = io.StringIO()
+            with mock.patch.object(cli, "dev_site", side_effect=fake_dev_site), contextlib.redirect_stdout(buf):
+                code = cli.main(
+                    [
+                        "dev",
+                        "--repo-root",
+                        str(repo_root),
+                        "--theme-dir",
+                        str(theme_root),
+                        "--work-dir",
+                        str(work_dir),
+                        "--base",
+                        "/qq-botpy-sdk/",
+                        "--host",
+                        "0.0.0.0",
+                        "--port",
+                        "5200",
+                        "--offline",
+                        "--node-modules-dir",
+                        str(modules_dir),
+                    ]
+                )
+            self.assertEqual(code, 0)
+            self.assertIn("http://0.0.0.0:5200/qq-botpy-sdk/", buf.getvalue())
+            self.assertEqual(len(dev_calls), 1)
+            self.assertEqual(dev_calls[0]["args"], (repo_root.resolve(), theme_root.resolve(), work_dir.resolve()))
+            self.assertEqual(
+                dev_calls[0]["kwargs"],
+                {
+                    "src_dir": (work_dir / "src").resolve(),
+                    "base": "/qq-botpy-sdk/",
+                    "host": "0.0.0.0",
+                    "port": 5200,
+                    "offline": True,
+                    "node_modules_dir": modules_dir,
+                },
+            )
+
+            preview_calls: list[dict[str, object]] = []
+
+            def fake_preview_site(*args, **kwargs):
+                preview_calls.append({"args": args, "kwargs": kwargs})
+                return (None, out_dir.resolve(), 0)
+
+            buf = io.StringIO()
+            with mock.patch.object(cli, "preview_site", side_effect=fake_preview_site), contextlib.redirect_stdout(buf):
+                code = cli.main(
+                    [
+                        "preview",
+                        "--repo-root",
+                        str(repo_root),
+                        "--theme-dir",
+                        str(theme_root),
+                        "--work-dir",
+                        str(work_dir),
+                        "--out-dir",
+                        str(out_dir),
+                        "--host",
+                        "::1",
+                        "--port",
+                        "4200",
+                        "--offline",
+                        "--node-modules-dir",
+                        str(modules_dir),
+                        "--skip-build",
+                    ]
+                )
+            self.assertEqual(code, 0)
+            self.assertIn("http://[::1]:4200/", buf.getvalue())
+            self.assertEqual(len(preview_calls), 1)
+            self.assertEqual(preview_calls[0]["args"], (repo_root.resolve(), theme_root.resolve(), work_dir.resolve()))
+            self.assertEqual(
+                preview_calls[0]["kwargs"],
+                {
+                    "src_dir": (work_dir / "src").resolve(),
+                    "out_dir": out_dir,
+                    "base": "/",
+                    "host": "::1",
+                    "port": 4200,
+                    "offline": True,
+                    "node_modules_dir": modules_dir,
+                    "skip_build": True,
+                },
+            )
+
+            err_buf = io.StringIO()
+            with (
+                mock.patch.object(cli, "preview_site", side_effect=DocsGenerationError("缺少静态站点首页产物")),
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(err_buf),
+            ):
+                err_code = cli.main(["preview", "--skip-build"])
+            self.assertEqual(err_code, 1)
+            self.assertIn("缺少静态站点首页产物", err_buf.getvalue())
+
 
 class PipelineIntegrationTests(unittest.TestCase):
     def test_generate_site_end_to_end_and_cli_entry(self):
@@ -826,6 +1766,8 @@ class PipelineIntegrationTests(unittest.TestCase):
             summary = pipeline.generate_site(repo_root, theme_root, src_dir, base="/qq-botpy-sdk/")
             self.assertEqual(summary.base, "/qq-botpy-sdk/")
             self.assertEqual(summary.api_module_count, 2)
+            self.assertGreaterEqual(summary.api_page_count, 5)
+            self.assertIn("/getting-started/installation", summary.routes)
             self.assertIn("/getting-started/quickstart", summary.routes)
             self.assertIn("/messaging/sending-messages", summary.routes)
             self.assertIn("/media/rich-media", summary.routes)
@@ -833,15 +1775,29 @@ class PipelineIntegrationTests(unittest.TestCase):
             self.assertIn("/production/gateway", summary.routes)
             self.assertIn("/reference/extra-notes", summary.routes)
             self.assertIn("/reference/extra/nested-notes", summary.routes)
+            self.assertIn("/api/", summary.routes)
+            self.assertIn("/api/client", summary.routes)
+            self.assertIn("/api/apiclient", summary.routes)
+            self.assertIn("/api/create-client", summary.routes)
+            self.assertNotIn("/api/core", summary.routes)
             self.assertNotIn("/reference/_build/ignored", summary.routes)
             self.assertTrue((src_dir / "public" / "assets" / "img" / "flow.svg").is_file())
+            self.assertTrue((src_dir / "public" / "home" / "topic-getting-started.svg").is_file())
+            self.assertTrue((src_dir / ".vitepress" / "theme" / "components" / "content" / "DocsHome.vue").is_file())
             self.assertFalse(any("architecture-audit" in p.as_posix() for p in src_dir.rglob("*")))
             self.assertFalse(any(p.suffix.lower() in {".pdf", ".tmp"} for p in src_dir.rglob("*")))
 
+            index_md = (src_dir / "index.md").read_text(encoding="utf-8")
+            self.assertIn("<DocsHome />", index_md)
+            self.assertNotIn("pip install", index_md)
+            self.assertNotIn("## 导航", index_md)
+
             config_mts = (src_dir / ".vitepress" / "config.mts").read_text(encoding="utf-8")
-            self.assertIn('"text": "消息与交互"', config_mts)
+            self.assertIn('"text": "消息处理"', config_mts)
             self.assertIn('"text": "媒体处理"', config_mts)
             self.assertIn('"text": "中间件"', config_mts)
+            self.assertIn('"text": "API 导出索引"', config_mts)
+            self.assertIn('"link": "/api/client"', config_mts)
             self.assertNotIn('"group":', config_mts)
 
             cli_src = tmp_path / "cli_src"
@@ -874,6 +1830,42 @@ class PipelineIntegrationTests(unittest.TestCase):
                 pipeline.assemble_site(repo_root, base="/")
             self.assertIn("../messaging/not-found.md", str(ctx.exception))
 
+    def test_dochint_rewriting_description_stripping_and_dead_link_guard_in_pipeline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            repo_root = tmp_path / "repo"
+            _create_sample_repo(repo_root)
+            quickstart = repo_root / "docs" / "getting-started" / "quickstart.md"
+            quickstart.write_text(
+                "# 快速开始\n\n"
+                '最小示例说明。 <DocHint label="细节" kind="detail" '
+                'text="参见 [发送消息](../messaging/sending-messages.md#回复文本)。" />\n',
+                encoding="utf-8",
+            )
+            bundle = pipeline.assemble_site(repo_root, base="/qq-botpy-sdk/")
+            page = next(item for item in bundle.pages if item.route == "/getting-started/quickstart")
+            self.assertEqual(page.description, "最小示例说明。")
+            self.assertNotIn("<DocHint", page.description)
+            self.assertIn('text="参见 [发送消息](/messaging/sending-messages#回复文本)。"', page.content)
+
+            quickstart.write_text(
+                "# 快速开始\n\n"
+                '角标断链。 <DocHint label="限制" kind="limit" text="参见 [缺页](../messaging/missing.md)。" />\n',
+                encoding="utf-8",
+            )
+            with self.assertRaises(DocsGenerationError) as ctx:
+                pipeline.assemble_site(repo_root, base="/qq-botpy-sdk/")
+            self.assertIn("../messaging/missing.md", str(ctx.exception))
+
+    def test_root_and_index_markdown_docs_exclude_vue_hint_components(self):
+        for rel in ("README.md", "README.rst", "MIGRATION.md", "docs/README.md", "examples/README.md"):
+            path = REPO_ROOT / rel
+            if not path.is_file():
+                continue
+            text = path.read_text(encoding="utf-8")
+            self.assertNotIn("<DocHint", text, f"{rel} 不应包含站点专用组件 <DocHint>")
+            self.assertNotIn("<NoticeBox", text, f"{rel} 不应包含站点专用组件 <NoticeBox>")
+
     def test_real_repository_docs_generate_without_dead_links(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
@@ -886,8 +1878,9 @@ class PipelineIntegrationTests(unittest.TestCase):
             src_dir = tmp_path / "src"
 
             summary = pipeline.generate_site(REPO_ROOT, theme_root, src_dir, base="/qq-botpy-sdk/")
-            self.assertGreaterEqual(summary.page_count, 38)
-            self.assertGreaterEqual(summary.api_module_count, 20)
+            self.assertGreaterEqual(summary.page_count, 400)
+            self.assertGreaterEqual(summary.api_module_count, 80)
+            self.assertGreaterEqual(summary.api_page_count, 380)
             for expected_route in (
                 "/getting-started/installation",
                 "/getting-started/quickstart",
@@ -921,6 +1914,14 @@ class PipelineIntegrationTests(unittest.TestCase):
                 "/reference/migration",
                 "/reference/examples",
                 "/api/",
+                "/api/client",
+                "/api/botapi",
+                "/api/badrequesterror",
+                "/api/configure-logging",
+                "/api/rate-limiter",
+                "/api/kvstore",
+                "/api/message",
+                "/api/types-message-message",
             ):
                 self.assertIn(expected_route, summary.routes)
             for obsolete_route in (
@@ -929,11 +1930,96 @@ class PipelineIntegrationTests(unittest.TestCase):
                 "/reference/events",
                 "/reference/messaging",
                 "/reference/transport",
+                "/api/core",
+                "/api/protocol",
+                "/api/middleware",
+                "/api/storage",
+                "/api/ext",
+                "/api/types",
             ):
                 self.assertNotIn(obsolete_route, summary.routes)
+
+            home_md = (src_dir / "index.md").read_text(encoding="utf-8")
+            self.assertIn("<DocsHome />", home_md)
+            self.assertNotIn("pip install", home_md)
+            self.assertNotIn("从这里开始", home_md)
+            self.assertNotIn("首次使用", home_md)
+            self.assertNotIn("深入开发", home_md)
+            home_line = next(line for line in home_md.splitlines() if line.startswith("home: "))
+            home_payload = json.loads(json.loads(home_line[len("home: ") :]))
+            self.assertNotIn("actions", home_payload)
+            self.assertNotIn("roles", home_payload)
+            self.assertNotIn("start", home_payload["sections"])
+            self.assertEqual(home_payload["topics"][0]["href"], "/getting-started/installation")
+            docs_home_path = src_dir / ".vitepress" / "theme" / "components" / "content" / "DocsHome.vue"
+            self.assertTrue(docs_home_path.is_file())
+            docs_home_vue = docs_home_path.read_text(encoding="utf-8")
+            self.assertNotIn("akari-home__actions", docs_home_vue)
+            self.assertNotIn("akari-home__roles", docs_home_vue)
+            self.assertNotIn("akari-home__role", docs_home_vue)
+            self.assertNotIn("sections.start", docs_home_vue)
+            self.assertNotIn("从这里开始", docs_home_vue)
+            self.assertNotIn("首次使用", docs_home_vue)
+            self.assertNotIn("深入开发", docs_home_vue)
+            self.assertNotIn("<m3e-button", docs_home_vue)
+            self.assertIn('variant="aurora"', docs_home_vue)
+            self.assertIn('texture="none"', docs_home_vue)
+            self.assertIn(':grid="0"', docs_home_vue)
+            self.assertNotIn('variant="silk"', docs_home_vue)
+            self.assertNotIn('variant="mesh"', docs_home_vue)
+
+            api_index_md = (src_dir / "api" / "index.md").read_text(encoding="utf-8")
+            self.assertNotIn("#botpy-", api_index_md)
+            self.assertIn("## 运行环境", api_index_md)
+            self.assertNotIn("## 版本与环境", api_index_md)
+            self.assertIn("[模块常量](/api/core-constants)", api_index_md)
+            self.assertNotIn("常量与类型别名", api_index_md)
+            self.assertIn("[`Client`](/api/client)", api_index_md)
+            self.assertIn("[`BotAPI`](/api/botapi)", api_index_md)
+            self.assertIn("` 等 5 项）", api_index_md)
+            self.assertNotIn("`等 ", api_index_md)
+
+            client_api_md = (src_dir / "api" / "client.md").read_text(encoding="utf-8")
+            self.assertIn("from botpy import Client", client_api_md)
+            self.assertIn("outline: [2, 4]", client_api_md)
+            self.assertNotIn("## 属性与字段", client_api_md)
+            self.assertNotIn(":param ", client_api_md)
+            self.assertNotIn("返回错误 且中止发送", client_api_md)
+            self.assertNotIn("、 [`", client_api_md)
+
             config_mts = (src_dir / ".vitepress" / "config.mts").read_text(encoding="utf-8")
-            for subgroup_label in ("消息与交互", "媒体处理", "中间件", "持久化存储", "平台能力"):
+            for subgroup_label in (
+                "消息收发",
+                "消息处理",
+                "媒体处理",
+                "功能扩展",
+                "中间件",
+                "持久化存储",
+                "平台功能",
+                "核心客户端",
+                "协议层",
+                "扩展工具",
+                "类型定义",
+                "参考资料",
+                "模块常量",
+            ):
                 self.assertIn(f'"text": "{subgroup_label}"', config_mts)
+            for footer_title in ("起步", "生产部署", "参考资料", "开源社区"):
+                self.assertIn(f'"title": "{footer_title}"', config_mts)
+            for legacy_label in (
+                "消息与媒体",
+                "消息与交互",
+                "框架与能力",
+                "参考与迁移",
+                "社区与源码",
+                "核心客户端与模型",
+                "协议与传输层",
+                "常量与类型别名",
+            ):
+                self.assertNotIn(legacy_label, config_mts)
+            self.assertIn('"link": "/api/client"', config_mts)
+            self.assertIn('"link": "/api/botapi"', config_mts)
+            self.assertNotIn('"/api/core#', config_mts)
             self.assertNotIn('"group":', config_mts)
             self.assertFalse(any("architecture-audit" in route for route in summary.routes))
             self.assertFalse(any(path.suffix.lower() == ".pdf" for path in src_dir.rglob("*")))

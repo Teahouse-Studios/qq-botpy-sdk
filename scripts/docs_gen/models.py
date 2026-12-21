@@ -91,11 +91,11 @@ class PageSpec:
 
 @dataclass(frozen=True)
 class ApiSectionSpec:
-    """公开 API 参考分节声明。
+    """公开 API 领域分组声明。
 
-    :param key: 分节标识，同时作为输出文件名与子包前缀。
-    :param title: 分节展示标题。
-    :param summary: 分节覆盖范围说明。
+    :param key: 分组标识，同时对应子包前缀与侧边栏子分组标识。
+    :param title: 分组展示标题。
+    :param summary: 分组覆盖范围说明。
     """
 
     key: str
@@ -117,7 +117,7 @@ class SiteConfig:
     :param footer_copyright: 页脚版权文案。
     :param categories: 侧边栏分类定义列表。
     :param curated_pages: 明确归类的页面映射列表。
-    :param api_sections: 公开 API 分节定义列表。
+    :param api_sections: 公开 API 领域分组定义列表。
     :param excluded_doc_filenames: 明确排除的文档文件名集合。
     :param allowed_image_suffixes: 允许随文档发布的图片扩展名集合。
     :param extra_docs_category: 未单独归类的正式 Markdown 文档默认归入的分类标识。
@@ -167,7 +167,7 @@ class AssetFile:
 
 @dataclass(frozen=True)
 class SourceCollection:
-    """文档源收集阶段生成的结构化集合。
+    """文档源文件收集阶段生成的结构化集合。
 
     :param readme_path: 仓库根目录 ``README.md`` 绝对路径，缺失时为 ``None``。
     :param readme_text: ``README.md`` 文本内容。
@@ -182,31 +182,89 @@ class SourceCollection:
 
 
 @dataclass(frozen=True)
+class ApiParameter:
+    """从源码与 docstring 提取的结构化参数信息。
+
+    :param name: 参数名，可变参数携带 ``*`` 或 ``**`` 前缀。
+    :param type_annotation: 参数类型注解字符串。
+    :param default: 参数默认值展示文本。
+    :param description: 参数用途说明文本。
+    """
+
+    name: str
+    type_annotation: str = ""
+    default: str = ""
+    description: str = ""
+
+
+@dataclass(frozen=True)
+class ApiRaise:
+    """从 docstring 提取的异常抛出说明。
+
+    :param exception: 异常类型名称。
+    :param description: 触发条件与原因说明。
+    """
+
+    exception: str
+    description: str = ""
+
+
+@dataclass(frozen=True)
+class ApiAttribute:
+    """从源码静态提取的公开类属性、数据类字段、``TypedDict`` 键或枚举成员。
+
+    :param name: 属性名称。
+    :param type_annotation: 属性类型注解字符串。
+    :param default: 属性默认值或枚举取值展示文本。
+    :param description: 属性说明文本。
+    """
+
+    name: str
+    type_annotation: str = ""
+    default: str = ""
+    description: str = ""
+
+
+@dataclass(frozen=True)
 class ApiConstant:
-    """从源码静态提取的模块级公开常量。
+    """从源码静态提取的模块级公开常量或类型别名。
 
     :param name: 常量标识符名称。
     :param type_annotation: 可选的类型注解字符串。
     :param value_repr: 简短且安全的字面量展示文本。
+    :param description: 可选的常量说明文本。
     """
 
     name: str
     type_annotation: str
     value_repr: str
+    description: str = ""
 
 
 @dataclass(frozen=True)
 class ApiMember:
-    """从源码静态提取的函数或方法信息。
+    """从源码静态提取的函数、方法或属性信息。
 
-    :param name: 函数或方法名称。
-    :param signature: 完整定义签名。
-    :param summary: 简要说明文本。
+    :param name: 函数、方法或属性名称。
+    :param signature: 完整定义签名（可包含装饰器与多行折行）。
+    :param summary: 首段简要说明文本。
+    :param description: 去除 Sphinx 字段段后的完整正文说明。
+    :param parameters: 结构化参数列表。
+    :param return_type: 返回值类型注解字符串。
+    :param return_description: 返回值说明文本。
+    :param raises: 可能抛出的异常说明列表。
+    :param kind: 成员类型（``function``、``method``、``classmethod``、``staticmethod`` 或 ``property``）。
     """
 
     name: str
     signature: str
     summary: str
+    description: str = ""
+    parameters: tuple[ApiParameter, ...] = ()
+    return_type: str = ""
+    return_description: str = ""
+    raises: tuple[ApiRaise, ...] = ()
+    kind: str = "method"
 
 
 @dataclass(frozen=True)
@@ -214,15 +272,21 @@ class ApiClass:
     """从源码静态提取的公开类信息。
 
     :param name: 类名。
-    :param bases: 基类名称列表。
-    :param summary: 类说明文本。
-    :param methods: 公开方法列表。
+    :param bases: 公开基类名称列表。
+    :param summary: 类首段简要说明文本。
+    :param methods: 公开方法与属性列表。
+    :param description: 类完整正文说明文本。
+    :param attributes: 公开类属性、数据类字段、``TypedDict`` 键或枚举成员列表。
+    :param import_paths: 推荐的导入模块路径列表，按简洁程度排序。
     """
 
     name: str
     bases: tuple[str, ...]
     summary: str
     methods: tuple[ApiMember, ...]
+    description: str = ""
+    attributes: tuple[ApiAttribute, ...] = ()
+    import_paths: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -231,11 +295,12 @@ class ApiModule:
 
     :param module_name: Python 点分模块路径。
     :param relative_path: 相对于仓库根目录的源码路径。
-    :param section: 所属 API 分节标识。
+    :param section: 所属 API 领域分组标识。
     :param summary: 模块说明文本。
     :param classes: 公开类列表。
     :param functions: 公开函数列表。
     :param constants: 公开常量列表。
+    :param symbol_imports: 符号名称至推荐导入模块路径列表的映射。
     """
 
     module_name: str
@@ -245,6 +310,7 @@ class ApiModule:
     classes: tuple[ApiClass, ...]
     functions: tuple[ApiMember, ...]
     constants: tuple[ApiConstant, ...] = ()
+    symbol_imports: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -322,6 +388,7 @@ class SiteBundle:
     :param generated_assets: 需要直接写入 ``public/`` 的文本型静态资源映射。
     :param api_modules: 提取出的全部公开 API 模块。
     :param nav_by_category: 按分类组织的导航条目列表。
+    :param theme_files: 需要写入站点主题目录的补充组件或样式文件映射。
     """
 
     metadata: ProjectMetadata
@@ -331,6 +398,7 @@ class SiteBundle:
     generated_assets: Mapping[str, str]
     api_modules: tuple[ApiModule, ...]
     nav_by_category: Mapping[str, tuple[dict[str, str], ...]]
+    theme_files: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -342,6 +410,7 @@ class GenerationSummary:
     :param page_count: 生成页面总数。
     :param api_module_count: 提取的公开 API 模块数。
     :param routes: 站点有效页面路由集合。
+    :param api_page_count: 生成的 API 参考页面总数（包含索引页）。
     """
 
     src_dir: Path
@@ -349,3 +418,4 @@ class GenerationSummary:
     page_count: int
     api_module_count: int
     routes: frozenset[str]
+    api_page_count: int = 0

@@ -1,22 +1,12 @@
 # 日志配置
 
-本文说明 `qq-botpy-sdk` 的默认零副作用日志行为、标准库 `logging` 启用方式、YAML 配置文件加载与 Loguru 接入方法。
+本文说明如何配置 `qq-botpy-sdk` 的控制台输出、轮转文件日志与 Loguru 转发。
 
-## 默认零副作用行为
+## 基础配置
 
-`botpy` 内部使用 Python 标准库 `logging`，根日志记录器名称为 `"botpy"`。导入 `botpy` 或 `botpy.logging` 时，SDK 仅向 `"botpy"` 记录器挂载 `logging.NullHandler`。
+`botpy` 内部使用 Python 标准库 `logging`，根日志记录器名称为 `"botpy"`。导入 `botpy` 或 `botpy.logging` 时仅挂载 `logging.NullHandler`，保持应用既有的全局日志配置不变。 <DocHint label="默认静默" kind="detail" text="默认设置 `ext_handlers=False`，跳过全局 `logging.basicConfig()` 与 `botpy.log` 文件创建。\n应用自身已配置标准库根记录器时，`botpy` 日志会默认向上传播并汇入应用日志。" />
 
-该默认行为具有以下特点：
-
-- 导入阶段保持调用方既有全局日志配置，跳过全局 `logging.basicConfig()` 调用。
-- 默认设置 `ext_handlers=False`，停用自动创建 `botpy.log` 文件的行为。
-- 若应用自身已配置标准库根记录器，`botpy` 的日志会通过默认向上传播自动汇入应用的日志输出。
-
-## 常用启用方式
-
-若你的应用尚未配置日志，可以直接在启动入口使用标准库 `logging.basicConfig()` 或调用 `botpy.configure_logging()`。
-
-最小控制台日志示例：
+应用尚未配置日志时，可直接在启动入口启用控制台输出：
 
 ```python
 import logging
@@ -30,7 +20,9 @@ logging.basicConfig(
 botpy.configure_logging(level=logging.INFO)
 ```
 
-若希望同时按天轮转写入本机 `botpy.log` 文件，可以通过 `configure_logging()` 或 `Client` 参数启用 `ext_handlers=True`：
+需要按天轮转写入本机 `botpy.log` 时，可通过 `Client` 或 `configure_logging()` 启用 `ext_handlers=True`。 <DocHint label="轮转细则" kind="detail" text="默认保留 7 天、UTF-8 编码、路径按当前工作目录解析。\n也支持传入自定义处理器配置字典或字典列表。" /> <DocHint label="分组配置" kind="tip" text="使用分组配置时，可通过 `LoggingConfig(config=..., format=..., level=..., bot_log=..., ext_handlers=..., loguru_logger=...)` 传入 `Client(logging_config=...)`。" />
+
+示例：
 
 ```python
 import logging
@@ -44,27 +36,20 @@ client = botpy.Client(
 )
 ```
 
-说明：
-
-- 使用分组配置时，可通过 `LoggingConfig(config=..., format=..., level=..., bot_log=..., ext_handlers=..., loguru_logger=...)` 传入 `Client(logging_config=...)`。
-- `configure_logging()` 与 `Client` 日志参数的对应关系与作用如下表所示。
+`configure_logging()` 与 `Client` 的日志参数对应关系如下：
 
 | `configure_logging()` 参数 | `Client` 对应参数 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `config` | `log_config` | `None` | 接受 `logging.config.dictConfig` 字典，或 `.json`、`.yaml`、`.yml`、`.ini` 文件路径 |
-| `_format` | `log_format` | `None` | 传给 `logging.basicConfig(format=..., force=True)` 的格式字符串 |
+| `_format` | `log_format` | `None` | 传递给 `logging.basicConfig(format=..., force=True)` 的格式字符串 |
 | `level` | `log_level` | `None` | 设置 `"botpy"` 及已缓存子记录器的日志级别，省略时沿用标准库默认级别 |
-| `bot_log` | `bot_log` | `True` | `True` 启用默认传播与配置，`None` 清理附加处理器，`False` 清理附加处理器并停用向上传播 |
-| `ext_handlers` | `ext_handlers` | `False` | `True` 启用按天轮转的 `botpy.log`（保留 `7` 天、UTF-8 编码、路径按当前工作目录解析），也支持传入自定义处理器配置字典或字典列表 |
+| `bot_log` | `bot_log` | `True` | 设为 `True` 时启用默认传播与配置，设为 `None` 时清理附加处理器，设为 `False` 时清理附加处理器并停用向上传播 |
+| `ext_handlers` | `ext_handlers` | `False` | 设为 `True` 时启用按天轮转的 `botpy.log`，也支持传入自定义处理器配置字典或字典列表 |
 | `force` | 无 | `False` | 设为 `True` 时，即使已存在附加处理器仍继续追加 `ext_handlers` |
 
-## 使用 YAML、JSON 或 INI 配置文件
+## 配置文件
 
-加载 `.yaml` 或 `.yml` 格式的日志配置文件需要先安装 `yaml` 可选依赖组（extra）：
-
-```bash
-pip install "qq-botpy-sdk[yaml]"
-```
+支持加载 `.json`、`.yaml`、`.yml` 与 `.ini` 日志配置文件，加载 YAML 文件前需要先运行 `pip install "qq-botpy-sdk[yaml]"` 安装 `yaml` 可选依赖组（extra）。 <DocHint label="解析规则" kind="detail" text="`.json` 文件按 UTF-8 读取并交由 `logging.config.dictConfig()` 解析。\n`.ini` 或其他扩展名文件交由 `logging.config.fileConfig(config, disable_existing_loggers=False)` 解析，保留已初始化的外部记录器配置。" /> <DocHint label="快捷加载" kind="tip" text="除 `configure_logging(config=...)` 外，也可以直接通过 `Client(intents=intents, log_config='logging.yaml')` 加载配置文件。" />
 
 创建标准 `dictConfig` 结构的 `logging.yaml`：
 
@@ -94,25 +79,15 @@ import botpy
 botpy.configure_logging(config="logging.yaml")
 ```
 
-说明：
-
-- 同样可以直接通过 `Client(intents=intents, log_config="logging.yaml")` 加载配置文件。
-- `.json` 文件按 UTF-8 读取并交给 `logging.config.dictConfig()` 解析。
-- `.ini` 或其他扩展名文件交给 `logging.config.fileConfig(config, disable_existing_loggers=False)` 解析，保留已初始化的外部记录器配置。
-
 ## 接入 Loguru
 
-`botpy` 提供 `LoguruHandler` 与 `configure_loguru()` 将标准库日志转发至 Loguru，且 Loguru 为可选依赖。
+安装可选依赖 `loguru`（`pip install loguru`）后，可通过 `LoguruHandler` 与 `configure_loguru()` 将标准库日志转发至 Loguru。
 
-安装 Loguru：
+### 客户端接入
 
-```bash
-pip install loguru
-```
+配置好 Loguru 的输出目标后，通过 `loguru_logger` 传入 `Client`。传入后会自动停用默认的 `botpy.log` 文件处理器，防止重复写入，输出目标、轮转与异步队列均由 Loguru 控制。
 
-### 通过 `Client` 接入
-
-在配置好 Loguru 的输出目标后，通过 `loguru_logger` 传入 `Client`：
+示例：
 
 ```python
 import sys
@@ -139,14 +114,11 @@ client = botpy.Client(
 )
 ```
 
-说明：
+### 全局接入
 
-- 传入 `loguru_logger` 后，`Client` 会自动停用默认的 `botpy.log` 文件处理器，防止同一条日志重复写入。
-- Loguru 的输出目标、级别、轮转周期、保留时长与异步队列均由应用自行控制。
+运行多个 `Client` 实例，或脱离 `Client` 独立使用协议层组件时，可在启动前调用 `botpy.configure_loguru()`。 <DocHint label="常用参数" kind="detail" text="默认参数为 `logger_name='botpy'`、`level=logging.DEBUG`、`remove_handlers=True` 与 `propagate=False`。\n传入 `logger_name=None` 可转发全部标准库日志，此时请核对 `uvicorn`、`gunicorn` 等外部框架是否安装了独立处理器，避免日志重复输出。" /> <DocHint label="字段转发" kind="detail" text="`LoguruHandler` 会将标准库 `extra` 字段、`exc_info` 异常堆栈与自定义数字级别完整转发至 Loguru，并在 `stdlib_logger` 字段记录原始记录器名称。" />
 
-### 多客户端与全局接管
-
-运行多个 `Client` 实例，或脱离 `Client` 独立使用协议层组件时，可在启动前统一调用 `botpy.configure_loguru()`：
+示例：
 
 ```python
 import logging
@@ -166,21 +138,8 @@ protocol_logger = logging.getLogger("botpy.protocol.custom")
 api_client = ApiClient(token_manager, logger=protocol_logger)
 ```
 
-若需要将全部标准库日志统一转发至 Loguru，可传入 `logger_name=None` 接管根日志记录器：
-
-```python
-botpy.configure_loguru(logger, logger_name=None)
-```
-
-说明：
-
-- `configure_loguru()` 支持参数 `logger_name="botpy"`、`level=logging.DEBUG`、`remove_handlers=True` 与 `propagate=False`。
-- `LoguruHandler` 会将标准库 `extra` 字段自动绑定至 Loguru 的 `extra` 上下文，并在 `stdlib_logger` 字段记录原始记录器名称。
-- `exc_info` 异常堆栈与标准库自定义数字级别均会完整转发至 Loguru。
-- 接管根日志记录器时，请核对 `uvicorn`、`gunicorn` 等外部框架是否安装了独立处理器，避免日志重复输出。
-
 ## 下一步
 
 - [客户端配置](../getting-started/configuration.md)
-- [异常处理与重试策略](error-handling.md)
+- [错误处理](error-handling.md)
 - [扩展工具](../reference/extensions.md)

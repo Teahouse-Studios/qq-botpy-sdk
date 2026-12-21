@@ -1,10 +1,10 @@
-# 按钮与交互
+# 按钮交互
 
-本文介绍如何声明并发送内联按钮键盘、监听按钮点击回调 `on_interaction_create` 并向平台确认交互结果。
+本文介绍如何发送内联按钮键盘、监听点击事件并发送后续回复。
 
-## 声明并发送内联按钮
+## 发送内联按钮
 
-使用 `botpy.types.inline` 中的类型定义或等价字典构造按钮键盘，并通过 `send_text_with_keyboard()` 或 `send_markdown()` 发送：
+使用 `botpy.types.inline` 中的类型定义或等价字典构造按钮键盘，再通过 `send_text_with_keyboard()` 或 `send_markdown()` 发送。示例：
 
 ```python
 from botpy.types.inline import (
@@ -42,13 +42,12 @@ await client.send_text_with_keyboard(message.reply_target, "请确认本次操�
 
 说明：
 
-- `action.type` 为 `1` 表示回调按钮，用户点击后会向机器人推送 `INTERACTION_CREATE` 事件。`0` 表示跳转按钮，`2` 表示命令按钮。
-- 也可以使用已在开放平台审核通过的键盘模板，直接传入 `{"id": "<模板 ID>"}`。
-- 在键盘字典或任意按钮上设置 `small=True` 时，SDK 会在发送前自动转换为 `content.style.font_size = "small"`，并保留其他样式字段与原始输入对象。
+- `action.type` 为 `1` 时表示回调按钮，用户点击后会推送 `INTERACTION_CREATE` 事件。 <DocHint label="按钮类型" kind="detail" text="`0` 表示跳转按钮，`2` 表示命令按钮。" /> <DocHint label="键盘模板" kind="tip" text="使用开放平台审核通过的键盘模板时，可直接传入包含模板 ID 的字典，例如 `{'id': '102000001_1700000000'}`。" />
+- 在键盘字典或任意按钮上设置 `small=True` 时，SDK 会在发送前自动转换为 `content.style.font_size = "small"`。 <DocHint label="样式转换" kind="detail" text="转换过程保留其余样式字段与原始输入对象。" />
 
-## 监听点击事件并确认交互
+## 响应点击事件
 
-在 `Intents` 中启用 `interaction=True`，并重写 `on_interaction_create(self, interaction)` 接收点击事件后调用 `await interaction.acknowledge()`：
+在 `Intents` 中启用 `interaction=True`，重写 `on_interaction_create(self, interaction)` 接收点击事件，随后调用 `await interaction.acknowledge()` 返回确认结果。示例：
 
 ```python
 import os
@@ -73,9 +72,30 @@ client.run(
 
 说明：
 
-- `Interaction` 对象包含 `id`、`type`、`scene`、`chat_type`、`event_id`、`guild_id`、`channel_id`、`user_openid`、`group_openid`、`group_member_openid`、`timestamp` 与 `version`。
-- `interaction.data.resolved` 提供 `button_id`、`button_data`、`message_id`、`user_id` 与 `feature_id`。
-- 除 `await interaction.acknowledge(code=0, data=None)` 外，也可以调用 `await client.acknowledge_interaction(interaction, code=0, data=None)`（支持传入 `Interaction` 对象或交互 ID 字符串）或底层接口 `await client.api.on_interaction_result(interaction_id, code=0, data=None)`。
+- 通过 `interaction.data.resolved` 读取点击上下文，包含 `button_id`、`button_data`、`message_id`、`user_id` 与 `feature_id`。 <DocHint label="事件字段" kind="detail" text="`Interaction` 还提供 `id`、`type`、`scene`、`chat_type`、`event_id`、`guild_id`、`channel_id`、`user_openid`、`group_openid`、`group_member_openid`、`timestamp` 与 `version`。" />
+- 调用 `await interaction.acknowledge(code=0, data=None)` 向平台确认本次交互。 <DocHint label="其他方式" kind="detail" text="也可调用 `await client.acknowledge_interaction(interaction, code=0, data=None)`（支持传入对象或 ID 字符串），或直接调用底层 `await client.api.on_interaction_result(interaction_id, code=0, data=None)`。" />
+
+### 回调后回复
+
+收到按钮点击回调后，可使用事件携带的 `event_id` 构造 `ReplyTarget` 发送后续回复。示例：
+
+```python
+import botpy
+from botpy.interaction import Interaction
+from botpy.protocol import ReplyTarget
+
+
+class MyClient(botpy.Client):
+    async def on_interaction_create(self, interaction: Interaction):
+        await interaction.acknowledge(code=0)
+        if interaction.group_openid:
+            target = ReplyTarget(
+                scope="group",
+                target_id=interaction.group_openid,
+                event_id=interaction.event_id,
+            )
+            await self.send_text(target, "已收到按钮确认。")
+```
 
 ## 确认结果代码
 
@@ -90,36 +110,25 @@ client.run(
 | `4` | 没有权限 |
 | `5` | 仅管理员可操作 |
 
-## 统一交互上下文与后续回复
+## 统一交互上下文
 
-若希望统一处理原始交互事件并附加自定义状态，可以重写 `on_interaction_context(self, context)`。收到回调后，也可以使用 `interaction.event_id` 构造 `ReplyTarget` 发送后续回复消息：
+需要统一处理原始交互事件或附加自定义状态时，可重写 `on_interaction_context(self, context)`。示例：
 
 ```python
 import botpy
-from botpy.protocol import InteractionContext, ReplyTarget
+from botpy.protocol import InteractionContext
 
 
 class MyClient(botpy.Client):
     async def on_interaction_context(self, context: InteractionContext):
         data = context.event.data
         await self.acknowledge_interaction(data["id"], code=0)
-
-        if data.get("group_openid"):
-            target = ReplyTarget(
-                scope="group",
-                target_id=data["group_openid"],
-                event_id=context.event.event_id,
-            )
-            await self.send_text(target, "已收到按钮确认。")
 ```
 
-说明：
-
-- `InteractionContext` 包含 `client`、`event`（`RawEvent`）、`state` 字典与 `received_at` 时间戳。
-- `on_interaction_context` 与 `on_interaction_create` 相互独立，可以按需单独实现或同时定义。
+`InteractionContext` 包含 `client`、`event`（`RawEvent`）、`state` 字典与 `received_at` 时间戳。 <DocHint label="共存规则" kind="detail" text="`on_interaction_context` 与 `on_interaction_create` 相互独立，可按需单独实现或同时定义。" />
 
 ## 下一步
 
-- [发送消息](sending-messages.md)：了解 Markdown、文本与被动回复规则。
+- [发送消息](sending-messages.md)：了解文本消息、Markdown 消息、被动回复规则。
 - [单聊菜单](../features/menu.md)：配置单聊会话底部的固定菜单按钮。
-- [命令面板](../features/panel.md)：配置群聊与单聊中的声明式命令面板。
+- [命令面板](../features/panel.md)：配置群聊、单聊中的声明式命令面板。

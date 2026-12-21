@@ -1,10 +1,12 @@
 # 命令面板
 
-本文介绍如何通过声明式 `Panel` 配置单聊、群聊与频道的命令面板，以及定向投放、自动分批同步、多副本部署与底层接口的用法。
+本文介绍如何使用声明式 `Panel` 配置命令面板，并按场景或指定对象同步至 QQ 平台。
 
-## 最小声明示例
+## 声明面板
 
-单个 `Client` 可以声明多块命令面板，每块面板通过第一个参数 `key` 作为固定管理标识。客户端登录后会自动对比远端面板并按差异同步：
+单个 `Client` 可声明多块命令面板，每块面板通过第一个参数 `key` 作为跨重启固定标识，登录后自动比对远程面板并同步差异。
+
+以下示例同时声明 1 块单聊全量面板与 1 块定向群聊管理面板：
 
 ```python
 import botpy
@@ -20,6 +22,17 @@ panels = [
         ],
         remark="单聊常用命令面板",
     ),
+    Panel(
+        "group-admin",
+        scope="group",
+        target_type="specific",
+        group_openids=["group-openid-1", "group-openid-2"],
+        items=[
+            Panel.command("群签到", desc="每日打卡"),
+            Panel.command("管理设置", only_admin=True),
+        ],
+        remark="指定群管理面板",
+    ),
 ]
 
 client = botpy.Client(
@@ -30,35 +43,13 @@ client = botpy.Client(
 
 说明：
 
-- `Panel` 同时支持从顶层 `botpy` 与 `botpy.configuration` 导入。
-- `key` 必须由 1 至 64 个字母、数字、`.`、`_` 或 `-` 组成，且同一客户端内各面板的 `key` 必须唯一。SDK 会将其编码为 `[botpy:<key>]` 前缀写入面板的 `remark` 字段，用于跨重启匹配远端 `panel_id`。
-- 上线后请保持 `key` 不变。修改 `key` 会创建一块新面板，在平台后台删除或修改 `[botpy:<key>]` 标记会导致 SDK 无法识别原有面板。
-- 面板项通过 `Panel.command(name, *, desc=None, only_admin=False)` 或 `Panel.link(name, url, *, desc=None, only_admin=False)` 创建。`only_admin=True` 仅在存在管理员角色的群聊或频道中生效。
-- 单个机器人最多创建 20 块面板，每块面板最多包含 20 项。命令名称最多 14 个平台字符单位，描述最多 30 个平台字符单位，链接必须为合法 `https://` 地址，`remark` 与 `[botpy:<key>]` 标记总长度不得超过 255 个字符。
+- **标识 `key`**：SDK 将 `key` 编码为 `[botpy:<key>]` 前缀写入面板的 `remark` 字段，用于跨重启匹配远程 `panel_id`。 <DocHint label="标识规则" kind="rule" text="`key` 必须由 1 至 64 个字母、数字、`.`、`_` 或 `-` 组成，且同一客户端内必须唯一。\n上线后请保持 `key` 不变，且切勿在平台后台修改或删除前缀标记，否则 SDK 会因无法识别而重复创建面板。" />
+- **面板项**：通过 `Panel.command(name, *, desc=None, only_admin=False)` 或 `Panel.link(name, url, *, desc=None, only_admin=False)` 创建，`only_admin=True` 仅在群聊与频道生效。 <DocHint label="数量上限" kind="limit" text="`Panel` 支持从顶层 `botpy` 或 `botpy.configuration` 导入。\n单个机器人最多创建 20 块面板，每块最多 20 项，名称最多占 14 个平台字符单位，描述最多占 30 个单位，链接必须为有效 `https://` URL，`remark` 包含标记后的总长度不得超过 255 个字符。" />
+- **生效场景与定向**：`scope` 支持 `"c2c"`、`"group"`、`"channel"`、`"dm"` 4 种场景，`target_type` 支持 `"all"`（默认）或 `"specific"`。 <DocHint label="定向规则" kind="rule" text="`target_type='specific'` 仅支持 `'c2c'`（仅接受 `user_openids`）与 `'group'`（仅接受 `group_openids`），`'channel'` 与 `'dm'` 仅支持 `'all'`。\n已有 `key` 对应的远程面板无法直接修改 `scope` 或 `target_type`，修改这 2 个字段会抛出 `ConfigurationSyncError`。" /> <DocHint label="分批上限" kind="detail" text="声明式 `user_openids` 或 `group_openids` 最多传入 1000 个不重复的非空 OpenID。\n同步时先用前 20 个对象调用 `create_panel()`，再按每批 20 项自动调用 `update_panel_targets()` 同步剩余差量（先移除多余目标，再添加新增目标）。" />
 
-## 定向对象与 1000/20 自动分批提交
+### 构造签名
 
-`Panel` 支持按 `scope` 指定生效场景，并支持按 `target_type` 选择全量生效或定向投放。
-
-以下示例声明一块定向投放到多个指定群聊的管理面板：
-
-```python
-from botpy.configuration import Panel
-
-group_panel = Panel(
-    "group-admin",
-    scope="group",
-    target_type="specific",
-    group_openids=["group-openid-1", "group-openid-2"],
-    items=[
-        Panel.command("群签到", desc="每日打卡"),
-        Panel.command("管理设置", only_admin=True),
-    ],
-    remark="指定群管理面板",
-)
-```
-
-构造方法完整签名如下：
+以下为 `Panel` 构造方法的完整签名：
 
 ```python
 class Panel:
@@ -75,41 +66,33 @@ class Panel:
     ) -> None: ...
 ```
 
-说明：
+## 同步机制
 
-- `scope` 支持 `"c2c"`、`"group"`、`"channel"` 与 `"dm"` 4 种场景。
-- `target_type` 支持 `"all"`（该场景全局生效）与 `"specific"`（按对象定向生效）。仅 `"c2c"` 与 `"group"` 支持 `"specific"`，其中 `"c2c"` 必须仅提供 `user_openids`，`"group"` 必须仅提供 `group_openids`，`"channel"` 与 `"dm"` 仅支持 `"all"`。
-- 声明式 `Panel` 的 `user_openids` 或 `group_openids` 最多可传入 1000 个不重复的非空 OpenID。同步期间，SDK 会先用前 20 个对象调用 `create_panel()`，再按每批 20 项自动分批调用 `update_panel_targets()` 同步剩余增删变更（先移除多余目标，再追加新增目标）。
-- 直接调用底层 `create_panel()` 或 `update_panel_targets()` 时，单次请求的 OpenID 列表上限为 20 项。
-- 已有管理 `key` 对应的远端面板无法就地修改 `scope` 或 `target_type`，变更这 2 个字段会抛出 `ConfigurationSyncError`。
+声明式面板同步按以下 3 步执行：
 
-## 启动同步与删除方式
-
-声明式面板同步采用非破坏性机制：
-
-1. SDK 分页读取 4 个场景的远端面板并按 `[botpy:<key>]` 匹配。
-2. 未找到的声明面板会自动创建，已存在的面板在内容或定向对象存在差异时执行更新。
+1. 分页读取 4 个场景的远程面板，并按 `[botpy:<key>]` 前缀匹配。
+2. 自动创建缺失面板，对内容或定向对象存在差异的面板执行更新。
 3. 未在 `panels` 中声明的面板以及手动创建的无标记面板均保持原样。
 
-说明：
+运行期间的同步与删除规则如下：
 
-- 省略 `panels` 参数或传入 `panels=[]` 都会保持远端面板原样。若需要删除面板，请明确调用 `await client.api.delete_panel(panel_id)`。
-- `Client(config_sync_strict=False)`（默认）在同步失败时记录告警并继续启动。设为 `True` 时任意同步失败都会中止客户端启动并抛出异常。
-- 运行期间需要重新同步时，调用 `result = await client.configuration.sync()`，返回的 `ConfigurationSyncResult` 包含 `panels_created`、`panels_updated` 与 `panel_targets_changed` 统计字段。
+- **失败策略**：`Client(config_sync_strict=False)`（默认）在同步失败时记录告警并继续启动，设为 `True` 时抛出异常并中止启动。
+- **手动同步**：调用 `await client.configuration.sync()` 重新同步全部声明。 <DocHint label="统计结果" kind="detail" text="返回的 `ConfigurationSyncResult` 包含 `panels_created`、`panels_updated` 与 `panel_targets_changed` 3 个面板统计字段。" />
+- **删除面板**：省略 `panels` 或传入 `panels=[]` 均保持远程面板原样，需要删除时请直接调用 `await client.api.delete_panel(panel_id)`。
 
-## 多副本部署注意事项
+<NoticeBox type="warning">
 
-同一机器人运行多个进程或容器副本时，所有传入 `panels` 的副本都会在启动时同步面板。并发创建相同 `key` 可能在平台上产生重复面板，导致后续同步抛出 `ConfigurationSyncError`。
+多副本部署时，并发创建相同 `key` 可能在平台上产生重复面板，导致后续同步抛出 `ConfigurationSyncError`。请仅由单个受协调的副本（例如独立发布任务或主节点）传入 `panels`，其余事件处理副本省略该参数。
 
-生产环境建议遵循以下做法：
+滚动发布期间请避免旧版本覆盖新配置。若多个副本均传入面板配置，建议保持 `config_sync_strict=False`。
 
-- 仅由单个受协调的副本（例如独立发布任务或选主后的主节点）传入 `panels`，其余事件处理副本省略该参数。
-- 滚动发布期间避免旧版本副本在重启时覆盖新版本的面板配置或定向目标列表。
-- 若多副本均传入面板配置，建议保持 `config_sync_strict=False` 以降低短暂并发冲突引发集中重启的风险。
+</NoticeBox>
 
-## 底层 REST 接口
+## 底层接口
 
-无需启动时自动同步的场景，可以直接通过 `client.api` 管理命令面板：
+需要手动管理面板或定向目标时，可直接通过 `client.api` 调用底层面板接口。
+
+示例：
 
 ```python
 from botpy.configuration import Panel
@@ -141,14 +124,10 @@ await client.api.update_panel_targets(
 await client.api.delete_panel(panel_id)
 ```
 
-说明：
-
-- `get_panels(scope, *, cursor=None, limit=20)` 分页查询指定场景下的生效面板，`limit` 上限为 50。
-- `create_panel()` 与 `update_panel_targets()` 单次最多传入 20 个 OpenID，且 `update_panel_targets()` 的 `user_openids` 与 `group_openids` 必须二选一。
-- 直接调用底层接口会立即修改远端配置，`Client` 中保存的声明对象保持原样。
+直接调用底层接口会立即修改远程配置，`Client` 内保存的声明对象保持原样。 <DocHint label="单次限制" kind="limit" text="`get_panels(scope, *, cursor=None, limit=20)` 的 `limit` 上限为 50。\n直接调用 `create_panel()` 或 `update_panel_targets()` 单次最多传入 20 个 OpenID，且 `update_panel_targets()` 的 `user_openids` 与 `group_openids` 必须二选一。" />
 
 ## 下一步
 
 - [自定义菜单](menu.md)：配置单聊（C2C）全局自定义菜单。
-- [群管理接口与事件](group-management.md)：查询群信息、成员列表并处理群管理事件。
-- [客户端配置](../getting-started/configuration.md)：了解 `PolicyConfig` 与分组配置对象。
+- [群管理](group-management.md)：查询群信息、成员列表并处理群管理事件。
+- [客户端配置](../getting-started/configuration.md)：了解 `PolicyConfig` 和分组配置对象。
