@@ -32,7 +32,7 @@ jobs:
           python-version: "3.12"
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           # Node 版本要求由主题清单 docs-theme.json 声明，缓存键与主题 package-lock.json 保持一致。
           node-version: "26"
