@@ -168,6 +168,7 @@ def render_vitepress_config(
     if not isinstance(search_config, Mapping):
         search_config = {"provider": "local"}
 
+    storage_key = f"{metadata.name}-docs-settings"
     akari_config: dict[str, object] = {
         "appBar": {
             "title": metadata.name,
@@ -186,7 +187,7 @@ def render_vitepress_config(
         "settings": {
             "enabled": True,
             "persist": True,
-            "storageKey": f"{metadata.name}-docs-settings",
+            "storageKey": storage_key,
             "defaults": {"color": site_config.seed_color},
         },
         "search": {
@@ -237,7 +238,7 @@ def render_vitepress_config(
             if export_name:
                 imports.append(f'import {{ {export_name} }} from "./theme/{hooks_module}"')
 
-    favicon_tag = [["link", {"rel": "icon", "type": "image/svg+xml", "href": f"{bundle.base}logo.svg"}]]
+    favicon_tag = ["link", {"rel": "icon", "type": "image/svg+xml", "href": f"{bundle.base}logo.svg"}]
     parts = [
         "// 该文件由 scripts/docs_gen 自动生成。",
         *imports,
@@ -246,9 +247,10 @@ def render_vitepress_config(
         f"  ...{json.dumps(payload, ensure_ascii=False, indent=2)},",
     ]
     if head_export:
-        parts.append(f"  head: [...{head_export}(), ...{json.dumps(favicon_tag, ensure_ascii=False)}],")
+        head_options = json.dumps({"storageKey": storage_key}, ensure_ascii=False)
+        parts.append(f"  head: [...{head_export}({head_options}), {json.dumps(favicon_tag, ensure_ascii=False)}],")
     else:
-        parts.append(f"  head: {json.dumps(favicon_tag, ensure_ascii=False)},")
+        parts.append(f"  head: [{json.dumps(favicon_tag, ensure_ascii=False)}],")
     if boot_export:
         parts.append(f"  transformHtml: {boot_export},")
 

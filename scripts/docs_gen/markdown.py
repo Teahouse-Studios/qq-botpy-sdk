@@ -1052,7 +1052,7 @@ def _rewrite_dochint_open_tag(open_tag: str, rewrite_target: Callable[[str], str
     last = 0
     for val_start, val_end, value in attrs:
         pieces.append(open_tag[last:val_start])
-        # DocHint.vue 仅解析标准行内链接，此处关闭图片与带标题链接匹配。
+        # DocHint 组件仅解析标准行内链接，此处关闭图片与带标题链接匹配。
         pieces.append(_rewrite_inline_links(value, rewrite_target, allow_image=False, allow_title=False))
         last = val_end
     pieces.append(open_tag[last:])

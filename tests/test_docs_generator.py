@@ -43,7 +43,12 @@ from docs_gen import (  # noqa: E402
 )
 
 
-def _create_fake_theme(theme_root: Path, *, with_lockfile: bool = False) -> None:
+def _create_fake_theme(
+    theme_root: Path,
+    *,
+    with_lockfile: bool = False,
+    dependencies: dict[str, str] | None = None,
+) -> None:
     theme_dir = theme_root / "docs" / ".vitepress" / "theme"
     theme_dir.mkdir(parents=True, exist_ok=True)
     for filename in ("index.ts", "head.ts", "markdown.ts", "vite.ts"):
@@ -55,7 +60,9 @@ def _create_fake_theme(theme_root: Path, *, with_lockfile: bool = False) -> None
         "theme_dir": "docs/.vitepress/theme",
         "vitepress": "2.0.0-alpha.21",
         "node": ">=22.12.0",
-        "dependencies": {"vitepress": "2.0.0-alpha.21", "vue": "^3.5.43"},
+        "dependencies": dict(dependencies)
+        if dependencies is not None
+        else {"akari-ui-components": "^0.3.4", "vitepress": "2.0.0-alpha.21", "vue": "^3.5.48"},
         "config": {
             "appearance": False,
             "clean_urls": True,
@@ -72,12 +79,27 @@ def _create_fake_theme(theme_root: Path, *, with_lockfile: bool = False) -> None
             "postcss_export": "akariBootStylePlugins",
             "theme_config_key": "akari",
             "search": {"provider": "local"},
+            "home_component": "DocsHome",
         },
     }
     (theme_root / "docs-theme.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     if with_lockfile:
         (theme_root / "package.json").write_text('{"name":"theme","private":true}\n', encoding="utf-8")
         (theme_root / "package-lock.json").write_text('{"lockfileVersion":3}\n', encoding="utf-8")
+
+
+def _populate_fake_node_modules(
+    modules_dir: Path,
+    packages: tuple[str, ...] = ("akari-ui-components", "vitepress", "vue"),
+) -> Path:
+    vp_script = modules_dir / "vitepress" / "bin" / "vitepress.js"
+    vp_script.parent.mkdir(parents=True, exist_ok=True)
+    vp_script.write_text("// fake vitepress\n", encoding="utf-8")
+    for pkg in packages:
+        pkg_json = modules_dir / Path(*pkg.split("/")) / "package.json"
+        pkg_json.parent.mkdir(parents=True, exist_ok=True)
+        pkg_json.write_text(json.dumps({"name": pkg, "version": "1.0.0"}) + "\n", encoding="utf-8")
+    return vp_script
 
 
 def _create_sample_repo(repo_root: Path) -> None:
@@ -309,10 +331,32 @@ class ConfigAndMetadataTests(unittest.TestCase):
                 self.assertIn(f"/{cat.icon}", registered)
             for doc_hint_icon in ("info", "lightbulb", "rule", "error", "keyboard_arrow_down"):
                 self.assertIn(f"/{doc_hint_icon}", registered)
-        theme_dir = REPO_ROOT / "vendor" / "akari-bot-docs-template" / "docs" / ".vitepress" / "theme"
-        if (theme_dir / "index.ts").is_file():
-            self.assertTrue((theme_dir / "components" / "content" / "DocHint.vue").is_file())
-            self.assertIn('app.component("DocHint", DocHint)', (theme_dir / "index.ts").read_text(encoding="utf-8"))
+        theme_root = REPO_ROOT / "vendor" / "akari-bot-docs-template"
+        theme_dir = theme_root / "docs" / ".vitepress" / "theme"
+        if (theme_root / "docs-theme.json").is_file() and (theme_dir / "index.ts").is_file():
+            theme_spec = vitepress.load_theme_spec(theme_root)
+            index_ts = (theme_dir / "index.ts").read_text(encoding="utf-8")
+            self.assertEqual(theme_spec.config.get("home_component"), "DocsHome")
+            self.assertIn('app.component("DocHint", DocHint)', index_ts)
+            self.assertIn('app.component("SearchDock", SearchDock)', index_ts)
+            self.assertIn('app.component("NoticeBox", NoticeBox)', index_ts)
+            self.assertIn("./components/content/DocsHome.vue", index_ts)
+            self.assertIn('if (DocsHome) app.component("DocsHome", DocsHome)', index_ts)
+            self.assertFalse((theme_dir / "components" / "content" / "DocsHome.vue").exists())
+            has_local_dochint = (theme_dir / "components" / "content" / "DocHint.vue").is_file()
+            has_ui_lib = "akari-ui-components" in theme_spec.dependencies
+            self.assertTrue(has_local_dochint or has_ui_lib)
+            if has_ui_lib:
+                self.assertIn("akari-ui-components/primitives", index_ts)
+                self.assertIn('app.component("AkariFluidWall", FluidWall)', index_ts)
+                vite_ts = (theme_dir / "vite.ts").read_text(encoding="utf-8")
+                self.assertIn('noExternal: ["akari-ui-components"]', vite_ts)
+            doc_toc_vue = (theme_dir / "components" / "content" / "DocToc.vue").read_text(encoding="utf-8")
+            doc_fabs_vue = (theme_dir / "components" / "content" / "DocFabs.vue").read_text(encoding="utf-8")
+            self.assertIn("frontmatter.value.toc !== false", doc_toc_vue)
+            self.assertIn("frontmatter.value.outline !== false", doc_toc_vue)
+            self.assertIn("frontmatter.value.toc !== false", doc_fabs_vue)
+            self.assertIn("frontmatter.value.outline !== false", doc_fabs_vue)
 
     def test_docs_gen_package_has_no_circular_imports(self):
         pkg_dir = SCRIPTS_DIR / "docs_gen"
@@ -1373,7 +1417,12 @@ class VitePressAdapterTests(unittest.TestCase):
         self.assertIn("akariMarkdown(md, { remoteImageSize: false })", config_text)
         self.assertIn("transformHtml: akariTransformHtml", config_text)
         self.assertIn("buildEnd: akariBuildEnd({ webp: false })", config_text)
-        self.assertIn('href": "/qq-botpy-sdk/logo.svg"', config_text)
+        self.assertIn('akariHead({"storageKey": "qq-botpy-sdk-docs-settings"})', config_text)
+        self.assertIn(
+            '["link", {"rel": "icon", "type": "image/svg+xml", "href": "/qq-botpy-sdk/logo.svg"}]',
+            config_text,
+        )
+        self.assertNotIn("...[[", config_text)
 
 
 class BuilderTests(unittest.TestCase):
@@ -1403,9 +1452,7 @@ class BuilderTests(unittest.TestCase):
                 calls.append(cmd)
                 if "--version" in cmd:
                     return subprocess.CompletedProcess(cmd, 0, "v22.14.0\n", "")
-                vp = Path(cwd) / builder.VITEPRESS_BIN_RELATIVE
-                vp.parent.mkdir(parents=True, exist_ok=True)
-                vp.write_text("// fake vitepress\n", encoding="utf-8")
+                _populate_fake_node_modules(Path(cwd) / "node_modules")
                 return subprocess.CompletedProcess(cmd, 0, "", "")
 
             with self.assertRaises(DocsGenerationError):
@@ -1419,6 +1466,46 @@ class BuilderTests(unittest.TestCase):
             vp_cached = builder.ensure_toolchain(work_dir, theme, offline=False, runner=fake_runner)
             self.assertEqual(vp_cached, vp_bin)
             self.assertFalse(any("ci" in cmd or "install" in cmd for cmd in calls))
+
+            # 离线模式检测到缺少主题依赖时抛出错误。
+            incomplete_modules = tmp_path / "incomplete_modules"
+            _populate_fake_node_modules(incomplete_modules, packages=("vitepress", "vue"))
+            with self.assertRaises(DocsGenerationError) as missing_ctx:
+                builder.ensure_toolchain(
+                    work_dir,
+                    theme,
+                    offline=True,
+                    node_modules_dir=incomplete_modules,
+                    runner=fake_runner,
+                )
+            self.assertIn("akari-ui-components", str(missing_ctx.exception))
+
+            # 工作目录的 node_modules 缺少主题依赖或与锁文件摘要不一致时，离线模式拒绝复用。
+            stale_work = tmp_path / "stale_work"
+            _populate_fake_node_modules(stale_work / "node_modules", packages=("vitepress", "vue"))
+            with self.assertRaises(DocsGenerationError) as stale_missing_ctx:
+                builder.ensure_toolchain(stale_work, theme, offline=True, runner=fake_runner)
+            self.assertIn("akari-ui-components", str(stale_missing_ctx.exception))
+
+            _populate_fake_node_modules(stale_work / "node_modules")
+            (stale_work / builder.TOOLCHAIN_STAMP_NAME).write_text(
+                json.dumps({"digest": "outdated-digest"}) + "\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(DocsGenerationError) as stale_digest_ctx:
+                builder.ensure_toolchain(stale_work, theme, offline=True, runner=fake_runner)
+            self.assertIn("锁文件不一致", str(stale_digest_ctx.exception))
+
+            # 工作目录的 node_modules 为符号链接时，在线安装前先解除符号链接再运行 npm ci。
+            linked_work = tmp_path / "linked_work"
+            linked_work.mkdir()
+            (linked_work / "node_modules").symlink_to(incomplete_modules, target_is_directory=True)
+            calls.clear()
+            rebuilt_bin = builder.ensure_toolchain(linked_work, theme, offline=False, runner=fake_runner)
+            self.assertTrue(rebuilt_bin.is_file())
+            self.assertFalse((linked_work / "node_modules").is_symlink())
+            self.assertFalse((incomplete_modules / "akari-ui-components").exists())
+            self.assertTrue(any("ci" in cmd for cmd in calls))
 
     def test_run_vitepress_build_checks_output_index(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1562,9 +1649,7 @@ class BuilderTests(unittest.TestCase):
             theme_root = tmp_path / "theme"
             work_dir = tmp_path / "work"
             fake_modules = tmp_path / "node_modules"
-            vp_script = fake_modules / "vitepress" / "bin" / "vitepress.js"
-            vp_script.parent.mkdir(parents=True)
-            vp_script.write_text("// fake vitepress\n", encoding="utf-8")
+            _populate_fake_node_modules(fake_modules)
             _create_sample_repo(repo_root)
             _create_fake_theme(theme_root)
             calls: list[list[str]] = []
@@ -1605,9 +1690,7 @@ class BuilderTests(unittest.TestCase):
             theme_root = tmp_path / "theme"
             work_dir = tmp_path / "work"
             fake_modules = tmp_path / "node_modules"
-            vp_script = fake_modules / "vitepress" / "bin" / "vitepress.js"
-            vp_script.parent.mkdir(parents=True)
-            vp_script.write_text("// fake vitepress\n", encoding="utf-8")
+            _populate_fake_node_modules(fake_modules)
             _create_sample_repo(repo_root)
             _create_fake_theme(theme_root)
             calls: list[list[str]] = []

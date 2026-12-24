@@ -95,20 +95,38 @@ def ensure_toolchain(
         digest = _sha256_files((pkg_path,))
 
     if node_modules_dir is not None:
-        return _link_existing_node_modules(resolved_work, Path(node_modules_dir))
+        return _link_existing_node_modules(resolved_work, Path(node_modules_dir), theme)
 
     vp_bin = resolved_work / VITEPRESS_BIN_RELATIVE
+    work_modules = resolved_work / "node_modules"
     stamp_path = resolved_work / TOOLCHAIN_STAMP_NAME
-    if vp_bin.is_file() and _read_stamp(stamp_path) == digest:
+    stamp = _read_stamp(stamp_path)
+    missing_work = _missing_theme_packages(work_modules, theme) if vp_bin.is_file() else []
+    if vp_bin.is_file() and stamp == digest and not missing_work:
         return vp_bin
     if offline:
-        if vp_bin.is_file():
+        if vp_bin.is_file() and not missing_work and (not stamp or stamp == digest):
             return vp_bin
         theme_modules = theme.root / "node_modules"
-        if (theme_modules / "vitepress" / "bin" / "vitepress.js").is_file():
-            return _link_existing_node_modules(resolved_work, theme_modules)
+        if (theme_modules / "vitepress" / "bin" / "vitepress.js").is_file() and not _missing_theme_packages(
+            theme_modules, theme
+        ):
+            return _link_existing_node_modules(resolved_work, theme_modules, theme)
+        if vp_bin.is_file() and missing_work:
+            missing_text = "、".join(missing_work)
+            raise DocsGenerationError(
+                f"离线模式下的 node_modules 缺少主题依赖（{missing_text}）：{work_modules}，"
+                "请先运行在线构建更新依赖或通过 --node-modules-dir 指定完整依赖目录"
+            )
+        if vp_bin.is_file() and stamp and stamp != digest:
+            raise DocsGenerationError(
+                f"离线模式下的 node_modules 与当前主题锁文件不一致：{work_modules}，"
+                "请先运行在线构建更新依赖或通过 --node-modules-dir 指定最新依赖目录"
+            )
         raise DocsGenerationError(f"离线模式下缺少 VitePress 依赖：{vp_bin}")
 
+    if work_modules.is_symlink():
+        work_modules.unlink()
     npm_cmd = _npm_command("ci" if use_ci else "install", "--no-audit", "--no-fund")
     execute = runner or _run_inherited
     proc = execute(npm_cmd, resolved_work)
@@ -444,10 +462,26 @@ def _temporary_preview_dist(src_dir: Path, out_dir: Path) -> Iterator[None]:
                 pass
 
 
-def _link_existing_node_modules(work_dir: Path, node_modules_dir: Path) -> Path:
+def _missing_theme_packages(modules_dir: Path, theme: ThemeSpec) -> list[str]:
+    missing: list[str] = []
+    for package_name in sorted(theme.dependencies):
+        cleaned = package_name.strip()
+        if not cleaned:
+            continue
+        pkg_json = modules_dir / Path(*cleaned.split("/")) / "package.json"
+        if not pkg_json.is_file():
+            missing.append(cleaned)
+    return missing
+
+
+def _link_existing_node_modules(work_dir: Path, node_modules_dir: Path, theme: ThemeSpec) -> Path:
     source_modules = node_modules_dir.expanduser().resolve()
     if not (source_modules / "vitepress" / "bin" / "vitepress.js").is_file():
         raise DocsGenerationError(f"指定的 node_modules 中缺少 VitePress：{source_modules}")
+    missing = _missing_theme_packages(source_modules, theme)
+    if missing:
+        missing_text = "、".join(missing)
+        raise DocsGenerationError(f"指定的 node_modules 中缺少主题依赖（{missing_text}）：{source_modules}")
     target_modules = work_dir / "node_modules"
     if target_modules.is_symlink():
         if target_modules.resolve() != source_modules:
