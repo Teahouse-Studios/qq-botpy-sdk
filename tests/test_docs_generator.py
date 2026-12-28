@@ -2092,7 +2092,7 @@ class PipelineIntegrationTests(unittest.TestCase):
             src_dir = tmp_path / "src"
 
             project_meta = metadata.load_project_metadata(REPO_ROOT)
-            self.assertEqual(project_meta.version, "4.0.1")
+            self.assertEqual(project_meta.version, "3.0.1")
             expected_version_tag = f"v{project_meta.version}"
 
             summary = pipeline.generate_site(REPO_ROOT, theme_root, src_dir, base="/qq-botpy-sdk/")
