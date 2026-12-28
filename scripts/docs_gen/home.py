@@ -658,7 +658,7 @@ function mediaStyle(value?: string): Record<string, string> | undefined {
 </script>
 
 <template>
-  <div v-if="home" class="akari-home">
+  <div v-if="home" class="akari-home" data-akari-media="managed">
     <div class="akari-home__hero-layer">
       <section class="akari-home__hero" aria-labelledby="akari-home-title">
         <AkariFluidWall
@@ -1031,6 +1031,7 @@ function mediaStyle(value?: string): Record<string, string> | undefined {
   height: auto;
   aspect-ratio: 16 / 10;
   margin: 0;
+  border-radius: 0;
   object-fit: cover;
 }
 

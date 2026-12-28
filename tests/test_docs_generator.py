@@ -3,6 +3,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -787,7 +788,32 @@ title: "示例"
             self.assertNotIn("与", svg_content)
         theme_files = home.build_home_theme_files()
         self.assertIn("components/content/DocsHome.vue", theme_files)
+        rendered_home_vue = home.render_home_component()
         docs_home_vue = theme_files["components/content/DocsHome.vue"]
+        self.assertEqual(docs_home_vue, rendered_home_vue)
+        self.assertIn('data-akari-media="managed"', rendered_home_vue)
+        self.assertIn('<div v-if="home" class="akari-home" data-akari-media="managed">', rendered_home_vue)
+        template_match = re.search(r"<template>\s*(.*?)\s*</template>", rendered_home_vue, re.DOTALL)
+        self.assertIsNotNone(template_match)
+        assert template_match is not None
+        template_html = template_match.group(1)
+        self.assertTrue(template_html.startswith('<div v-if="home" class="akari-home" data-akari-media="managed">'))
+        self.assertTrue(template_html.endswith("</div>"))
+        self.assertGreaterEqual(template_html.count("<img"), 3)
+        topic_image_rule = re.search(r"\.akari-home__topic-image\s*\{([^}]*)\}", rendered_home_vue)
+        self.assertIsNotNone(topic_image_rule)
+        assert topic_image_rule is not None
+        self.assertIn("margin: 0;", topic_image_rule.group(1))
+        self.assertIn("border-radius: 0;", topic_image_rule.group(1))
+        prose_css = (
+            REPO_ROOT / "vendor" / "akari-bot-docs-template" / "docs" / ".vitepress" / "theme" / "styles" / "prose.css"
+        )
+        if prose_css.is_file():
+            prose_text = prose_css.read_text(encoding="utf-8")
+            self.assertIn(
+                '.akari-prose img:not([data-akari-media="managed"], [data-akari-media="managed"] img,',
+                prose_text,
+            )
         self.assertNotIn("akari-home__actions", docs_home_vue)
         self.assertNotIn("HomeAction", docs_home_vue)
         self.assertNotIn("home.actions", docs_home_vue)
@@ -2174,6 +2200,11 @@ class PipelineIntegrationTests(unittest.TestCase):
             docs_home_path = src_dir / ".vitepress" / "theme" / "components" / "content" / "DocsHome.vue"
             self.assertTrue(docs_home_path.is_file())
             docs_home_vue = docs_home_path.read_text(encoding="utf-8")
+            self.assertIn('<div v-if="home" class="akari-home" data-akari-media="managed">', docs_home_vue)
+            topic_image_rule = re.search(r"\.akari-home__topic-image\s*\{([^}]*)\}", docs_home_vue)
+            self.assertIsNotNone(topic_image_rule)
+            assert topic_image_rule is not None
+            self.assertIn("border-radius: 0;", topic_image_rule.group(1))
             self.assertNotIn("akari-home__actions", docs_home_vue)
             self.assertNotIn("akari-home__roles", docs_home_vue)
             self.assertNotIn("akari-home__role", docs_home_vue)
