@@ -78,7 +78,7 @@ class GatewayEventTests(unittest.TestCase):
             ],
             "message_scene": {"ext": ["msg_idx=8", "ref_msg_idx=7"]},
             "message_type": 1,
-            "mentions": [{"id": "mentioned"}],
+            "mentions": [{"id": "mentioned", "member_openid": "mentioned", "is_you": True, "scope": "single"}],
         }
 
         message = normalize_inbound_message(
@@ -89,7 +89,11 @@ class GatewayEventTests(unittest.TestCase):
         self.assertFalse(message.author_is_bot)
         self.assertEqual("7", message.metadata["ref_msg_idx"])
         self.assertEqual("8", message.metadata["msg_idx"])
+        self.assertEqual("https://example.invalid/audio.wav", message.attachments[0].voice_wav_url)
         self.assertEqual("hello", message.attachments[0].asr_refer_text)
+        self.assertEqual(1, len(message.mentions))
+        self.assertTrue(message.mentions[0].is_you)
+        self.assertEqual("single", message.mentions[0].scope)
         self.assertEqual(data, message.raw)
 
     def test_non_message_event_is_not_normalized(self):

@@ -59,21 +59,19 @@ class GroupManagementApiTests(unittest.IsolatedAsyncioTestCase):
         self.assert_last_call(
             "POST",
             "/v2/groups/group/batch_remove_members",
-            json={
-                "member_openids": ["member-a", "member-b"],
-                "add_to_member_blacklist": False,
-            },
+            json={"member_openids": ["member-a", "member-b"]},
         )
 
-        await self.api.batch_remove_group_members(
-            "group",
-            ["member-a"],
-            add_to_member_blacklist=True,
-        )
+        with self.assertWarns(DeprecationWarning):
+            await self.api.batch_remove_group_members(
+                "group",
+                ["member-a"],
+                add_to_member_blacklist=True,
+            )
         self.assert_last_call(
             "POST",
             "/v2/groups/group/batch_remove_members",
-            json={"member_openids": ["member-a"], "add_to_member_blacklist": True},
+            json={"member_openids": ["member-a"]},
         )
 
     async def test_group_member_blacklist_routes(self):
@@ -238,7 +236,14 @@ class GroupManagementApiTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_group_api_validation_rejects_invalid_payloads(self):
         with self.assertRaises(ValueError):
-            await self.api.get_group_join_requests("group", limit=101)
+            await self.api.get_group_join_requests("group", limit=51)
+        with self.assertRaises(ValueError):
+            await self.api.get_group_join_approval_strategies(limit=51)
+        with self.assertRaises(ValueError):
+            await self.api.set_group_member_mutes(
+                "group",
+                [{"op": "del", "member_openid": f"member-{index}"} for index in range(21)],
+            )
         with self.assertRaises(ValueError):
             await self.api.create_group_join_approval_strategy(
                 group_openids=["group"],

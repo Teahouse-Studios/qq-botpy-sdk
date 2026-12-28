@@ -17,6 +17,7 @@ from .manage import (
     GroupManageEvent,
     GroupMemberEvent,
     GroupMemberRoleChangeEvent,
+    SubscribeMessageStatusEvent,
 )
 from .message import C2CMessage, DirectMessage, GroupMessage, Message, MessageAudit
 from .protocol.models import InboundMessage, RawEvent
@@ -307,6 +308,10 @@ class ConnectionState:
     def parse_c2c_msg_receive(self, payload):
         _event = C2CManageEvent(self.api, payload.get("id", None), payload.get("d", {}))
         self._dispatch("c2c_msg_receive", _event)
+
+    def parse_subscribe_message_status(self, payload):
+        _event = SubscribeMessageStatusEvent(self.api, payload.get("id", None), payload.get("d", {}))
+        self._dispatch("subscribe_message_status", _event)
 
     def parse_forum_thread_create(self, payload):
         _forum = Thread(self.api, payload.get("id", None), payload.get("d", {}))

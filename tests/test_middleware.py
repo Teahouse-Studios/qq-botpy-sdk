@@ -137,6 +137,40 @@ class BuiltinMiddlewareTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNot(message, context.message)
         self.assertEqual(message.reply_target, context.reply_target)
 
+    async def test_content_sanitizer_strips_group_openid_and_all_mentions(self):
+        client = type("ClientStub", (), {"_appid": "12345"})()
+        bot_openid = "7A3B9C1D5E2F4A6B8C0D1E3F5A7B9C2D"
+        other_openid = "user_openid-01"
+        message = make_message(
+            content=f"<@{bot_openid}> <@{other_openid}> <@all> 查天气",
+            event_type="GROUP_MESSAGE_CREATE",
+            reply_target=ReplyTarget(scope="group", target_id="group-1", message_id="message-id"),
+            metadata={
+                "mentions": [
+                    {
+                        "id": bot_openid,
+                        "member_openid": bot_openid,
+                        "is_you": True,
+                        "scope": "single",
+                    },
+                    {
+                        "id": other_openid,
+                        "member_openid": other_openid,
+                        "is_you": False,
+                        "scope": "single",
+                    },
+                ]
+            },
+        )
+
+        bot_only_ctx = create_middleware_context(client, message, _RecordingLogger())
+        await run_middleware_chain((content_sanitizer(strip_bot_mention=True),), bot_only_ctx)
+        self.assertEqual(f"<@{other_openid}> <@all> 查天气", bot_only_ctx.message.content)
+
+        all_mentions_ctx = create_middleware_context(client, message, _RecordingLogger())
+        await run_middleware_chain((content_sanitizer(strip_all_mentions=True),), all_mentions_ctx)
+        self.assertEqual("查天气", all_mentions_ctx.message.content)
+
     async def test_error_handler_can_consume_or_rethrow(self):
         handled = []
 

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, Dict, List, Literal, TypedDict
+from typing import Any, Dict, List, Literal, TypedDict, Union
 
 from .user import Member
 
@@ -15,6 +15,113 @@ class UserPayload(TypedDict):
     bot: bool
     status: int
     avatar: str
+
+
+class C2CUser(TypedDict, total=False):
+    """单聊消息事件中的发送者信息。"""
+
+    id: str
+    username: str
+    avatar: str
+    bot: bool
+    union_openid: str
+    user_openid: str
+
+
+class GroupUser(TypedDict, total=False):
+    """群聊消息事件中的发送者信息。"""
+
+    id: str
+    username: str
+    avatar: str
+    bot: bool
+    union_openid: str
+    member_openid: str
+    member_role: str
+    member_nickname: str
+
+
+class GroupMentionsUser(TypedDict, total=False):
+    """群聊消息事件 ``mentions`` 中的被提及成员信息。"""
+
+    id: str
+    username: str
+    bot: bool
+    member_openid: str
+    member_role: str
+    is_you: bool
+    scope: str
+    member_nickname: str
+
+
+class C2CNudgeUser(TypedDict, total=False):
+    """单聊戳一戳事件中的发起者或接收者信息。"""
+
+    id: str
+    username: str
+    user_openid: str
+    union_openid: str
+
+
+class GroupNudgeUser(TypedDict, total=False):
+    """群聊戳一戳事件中的发起者或接收者信息。"""
+
+    id: str
+    username: str
+    member_openid: str
+    member_nickname: str
+    union_openid: str
+    bot: bool
+    is_you: bool
+
+
+NudgeUser = Union[C2CNudgeUser, GroupNudgeUser]
+
+Nudge = TypedDict(
+    "Nudge",
+    {
+        "from": NudgeUser,
+        "to": NudgeUser,
+        "action": str,
+    },
+    total=False,
+)
+
+
+class FriendAuthor(TypedDict, total=False):
+    """好友变更事件中的用户信息。"""
+
+    union_openid: str
+
+
+class C2CManageEventPayload(TypedDict, total=False):
+    """单聊好友及主动消息开关管理事件数据。"""
+
+    timestamp: int
+    openid: str
+    scene: int
+    scene_param: str
+    author: FriendAuthor
+    short_code: str
+
+
+class SubscribeMsgTemplateResult(TypedDict, total=False):
+    """单个订阅消息模板的授权状态结果。"""
+
+    template_id: int
+    custom_template_id: str
+    op: int
+    subscribe_id: str
+    subscribe_ts: int
+    update_ts: int
+
+
+class SubscribeMessageStatusPayload(TypedDict, total=False):
+    """``SUBSCRIBE_MESSAGE_STATUS`` 事件数据。"""
+
+    group_openid: str
+    openid: str
+    result: List[SubscribeMsgTemplateResult]
 
 
 class MessageRefPayload(TypedDict):
@@ -63,9 +170,16 @@ class MessageExtras(TypedDict, total=False):
     message_type: int
     ark_data: ARKData
     msg_elements: List[MsgElement]
+    nudge: Nudge
+    union_group_openid: str
 
 
-class MessageAttachPayload(TypedDict):
+class _MessageAttachOptionalPayload(TypedDict, total=False):
+    voice_wav_url: str
+    asr_refer_text: str
+
+
+class MessageAttachPayload(_MessageAttachOptionalPayload):
     content_type: str
     filename: str
     height: int

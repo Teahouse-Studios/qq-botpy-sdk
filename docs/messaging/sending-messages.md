@@ -80,6 +80,28 @@ await client.send_markdown(
 )
 ```
 
+### 提及群成员
+
+在群聊消息中提及指定成员或全部成员时，平台对支持的消息类型与使用条件有明确区分。 <DocHint label="频道差异" kind="detail" text='文字子频道中 `<qqbot-at-user id="" />` 与 `<qqbot-at-everyone />` 均支持文本、图文与 Markdown 消息，`id` 填写用户的 `user_openid`，提及全部成员需要具备平台授权权限。' />
+
+| 能力 | 嵌入格式 | 支持的消息类型 | 使用条件与限制 |
+| --- | --- | --- | --- |
+| `@用户` | `<qqbot-at-user id="" />` | 仅原生 Markdown 消息 | `id` 填写被提及群成员的 `member_openid` |
+| `@全部成员` | `<qqbot-at-everyone />` | 文本消息、Markdown 消息 | 机器人必须为该群管理员，每群每自然日最多发送 1 次 |
+
+以下示例分别在群聊中提及单个成员与全部成员：
+
+```python
+# 群聊提及指定成员，仅限原生 Markdown 消息
+await client.send_markdown(
+    group_target,
+    f'<qqbot-at-user id="{member_openid}" /> 请查看本次通知。',
+)
+
+# 群聊提及全部成员，支持文本与 Markdown 消息（需要群管理员权限，每群每日限 1 次）
+await client.send_text(group_target, "<qqbot-at-everyone /> 今日例会将在 10 分钟后开始。")
+```
+
 ## 单聊自动建议
 
 在单聊中发送文本或原生 Markdown 消息时，可通过 `suggest_prompt` 附带可点击的快捷建议气泡。示例：

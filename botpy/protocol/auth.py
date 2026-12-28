@@ -11,7 +11,7 @@ import httpx
 
 from .._internal.logging import get_logger
 from .constants import DEFAULT_API_BASE_URL
-from .errors import ApiError, AuthenticationError, TransportError
+from .errors import ApiError, AuthenticationError, TransportError, extract_error_code
 from .http import _close_session, _resolve_shared_session, compute_backoff_delay
 from .proxy import ProxyConfig, describe_proxy, normalize_proxy
 
@@ -271,7 +271,34 @@ class TokenManager:
                     )
 
                 if not isinstance(data, dict):
-                    raise AuthenticationError("令牌接口返回的响应不是 JSON 对象", response=data)
+                    raise AuthenticationError(
+                        "令牌接口返回的响应不是 JSON 对象",
+                        status=response.status_code,
+                        trace_id=trace_id,
+                        method="POST",
+                        url=url,
+                        response=data,
+                    )
+
+                if not trace_id:
+                    raw_trace_id = data.get("trace_id")
+                    if isinstance(raw_trace_id, str) and raw_trace_id:
+                        trace_id = raw_trace_id
+
+                # 令牌接口在 HTTP 200 响应体中通过非 0 code 返回业务错误。
+                business_code = extract_error_code(data)
+                if business_code is not None and business_code != 0:
+                    raw_message = data.get("message") or data.get("msg")
+                    message = str(raw_message) if raw_message is not None else "获取访问令牌失败"
+                    raise AuthenticationError(
+                        message,
+                        status=response.status_code,
+                        code=business_code,
+                        trace_id=trace_id,
+                        method="POST",
+                        url=url,
+                        response=data,
+                    )
 
                 token = data.get("access_token")
                 expires_in = data.get("expires_in")
@@ -280,7 +307,14 @@ class TokenManager:
                 except (TypeError, ValueError):
                     expires_seconds = 0
                 if not isinstance(token, str) or not token or expires_seconds <= 0:
-                    raise AuthenticationError("令牌响应缺少有效 access_token 或 expires_in", response=data)
+                    raise AuthenticationError(
+                        "令牌响应缺少有效 access_token 或 expires_in",
+                        status=response.status_code,
+                        trace_id=trace_id,
+                        method="POST",
+                        url=url,
+                        response=data,
+                    )
 
                 mono_now = self._clock()
                 refresh_margin = min(self.refresh_margin, max(1.0, expires_seconds * 0.1))

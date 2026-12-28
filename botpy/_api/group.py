@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 from collections.abc import Sequence
 from typing import Any, Dict, Mapping, Optional, Union
+import warnings
 
 from ..http import Route
 from ..types import group
@@ -17,13 +18,13 @@ class GroupAPIMixin:
     """群信息、群成员、群黑名单、入群审批与自动审批策略相关接口。"""
 
     async def get_group_info(self, group_openid: str) -> group.GroupInfo:
-        """获取指定群的基本信息，该接口可能需要平台白名单权限。"""
+        """获取指定群的基本信息，目标群聊已注销时平台返回错误代码 ``40011028``。"""
 
         route = Route("GET", "/v2/groups/{group_openid}/info", group_openid=group_openid)
         return await self._http.request(route)
 
     async def get_group_bot_state(self, group_openid: str) -> group.GroupBotState:
-        """获取机器人在指定群中的状态，该接口可能需要平台白名单权限。"""
+        """获取机器人在指定群中的状态，目标群聊已注销时平台返回错误代码 ``40011028``。"""
 
         route = Route("GET", "/v2/groups/{group_openid}/bot_state", group_openid=group_openid)
         return await self._http.request(route)
@@ -38,7 +39,7 @@ class GroupAPIMixin:
         """分页查询群公告列表（公告与入群须知合并，按时间降序排列）。
 
         入群须知仅在首页返回且排列在最前，``next_cursor`` 为空表示没有更多记录。
-        该接口可能需要平台白名单权限，无权限时平台返回 ``11253``。
+        目标群聊已注销时平台返回错误代码 ``40011028``。
 
         :param group_openid: 目标群 OpenID。
         :param cursor: 下一页游标，首页不传。
@@ -84,7 +85,7 @@ class GroupAPIMixin:
     ) -> group.GroupMemberList:
         """分页获取群成员列表，单页最多返回 30 位成员。
 
-        该接口为内邀能力，仅对白名单机器人开放，无权限时平台返回 ``11253``。
+        该接口为内邀能力，应用无接口访问权限时平台返回错误代码 ``11253``。
         """
 
         if cursor is not None and not isinstance(cursor, str):
@@ -94,7 +95,7 @@ class GroupAPIMixin:
         return await self._http.request(route, params=params)
 
     async def get_group_member(self, group_openid: str, member_openid: str) -> group.GroupMember:
-        """获取指定群成员的详细信息，该接口可能需要平台白名单权限。"""
+        """获取指定群成员的详细信息，群已解散时返回 ``40011028``，无接口访问权限时返回 ``11253``。"""
 
         validate_required_text(member_openid, "member_openid")
         route = Route(
@@ -110,17 +111,30 @@ class GroupAPIMixin:
         group_openid: str,
         member_openids: Sequence[str],
         *,
-        add_to_member_blacklist: bool = False,
+        add_to_member_blacklist: Optional[bool] = None,
     ) -> group.BatchRemoveMembersResult:
-        """批量移除群成员，单次最多 20 人，可选择同时加入群黑名单。"""
+        """批量移除群成员，单次最多 20 人。
+
+        机器人未启用移除群成员开关时平台返回错误代码 ``40103011``，群主未启用该权限开关时返回 ``40103012``。
+
+        :param group_openid: 目标群聊 OpenID。
+        :param member_openids: 要移除的成员 OpenID 序列，单次最多 20 项。
+        :param add_to_member_blacklist: 已废弃的历史兼容参数，传入非 ``None`` 值时触发
+            ``DeprecationWarning`` 并忽略该参数。
+        :return: 批量移除结果字典数据，成功时 ``remove_members_result`` 为 ``"success"``。
+        """
 
         members = validate_openid_list(member_openids, "member_openids")
-        if not isinstance(add_to_member_blacklist, bool):
-            raise TypeError("add_to_member_blacklist 必须为布尔值")
-        payload = {
-            "member_openids": members,
-            "add_to_member_blacklist": add_to_member_blacklist,
-        }
+        if add_to_member_blacklist is not None:
+            if not isinstance(add_to_member_blacklist, bool):
+                raise TypeError("add_to_member_blacklist 必须为布尔值或 None")
+            warnings.warn(
+                "POST /v2/groups/{group_openid}/batch_remove_members 不支持 add_to_member_blacklist 字段，"
+                "该参数仅为历史兼容保留。若需要加入群黑名单，请调用 add_group_member_blacklist()。",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+        payload = {"member_openids": members}
         route = Route(
             "POST",
             "/v2/groups/{group_openid}/batch_remove_members",
@@ -202,9 +216,9 @@ class GroupAPIMixin:
         cursor: Optional[str] = None,
         limit: int = 20,
     ) -> group.JoinRequestList:
-        """分页获取群入群申请列表，要求机器人具备群管理员身份。"""
+        """分页获取群入群申请列表，``limit`` 默认 20，最大 50，要求机器人具备群管理员身份。"""
 
-        validate_page_limit(limit)
+        validate_page_limit(limit, maximum=50)
         params: Dict[str, Any] = {"limit": limit}
         if cursor is not None:
             params["cursor"] = cursor
@@ -301,9 +315,9 @@ class GroupAPIMixin:
         group_openid: str,
         members: Sequence[group.SetMemberMuteState],
     ) -> Any:
-        """批量新增、更新或解除群成员禁止发言状态，单次最多 10 人。"""
+        """批量新增、更新或解除群成员禁止发言状态，单次最多 20 人。"""
 
-        member_items = validate_bounded_list(members, "members", 10)
+        member_items = validate_bounded_list(members, "members", 20)
         payload_members = []
         for item in member_items:
             if not isinstance(item, Mapping):
@@ -332,9 +346,9 @@ class GroupAPIMixin:
         cursor: Optional[str] = None,
         limit: int = 20,
     ) -> group.JoinApprovalStrategyList:
-        """分页获取当前生效中的入群自动审批策略。"""
+        """分页获取当前生效中的入群自动审批策略，``limit`` 默认 20，最大 50。"""
 
-        validate_page_limit(limit)
+        validate_page_limit(limit, maximum=50)
         params: Dict[str, Any] = {"limit": limit}
         if cursor is not None:
             params["cursor"] = cursor

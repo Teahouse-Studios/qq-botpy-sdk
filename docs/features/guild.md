@@ -46,7 +46,6 @@ await client.api.post_dms(dms["guild_id"], content="频道私聊示例", msg_id=
 | 接口授权 | `get_permissions(guild_id)`、`post_permission_demand(guild_id, channel_id, api_identify, desc)` | 查询已获授权列表或向频道管理员发起授权申请 |
 | 表情表态 | `put_reaction(...)`、`delete_reaction(...)`、`get_reaction_users(channel_id, message_id, emoji_type, emoji_id, cookie=None, limit=20)` | 添加、删除表态或分页查询表态成员 <DocHint label="参数说明" kind="detail" text="添加与删除均传入 `(channel_id, message_id, emoji_type, emoji_id)`。\n`emoji_type` 中 `1` 表示系统表情，`2` 表示 Emoji 表情。" /> |
 | 精华消息 | `put_pin(channel_id, message_id)`、`delete_pin(channel_id, message_id)`、`get_pins(channel_id)` | 管理子频道精华消息 <DocHint label="数量上限" kind="limit" text="每个子频道最多设置 20 条精华消息。\n`delete_pin()` 传入 `'all'` 可删除子频道内全部精华消息。" /> |
-| 日程管理 | `get_schedules(channel_id, since=None)`、`get_schedule(channel_id, schedule_id)`、`create_schedule(...)`、`update_schedule(...)`、`delete_schedule(channel_id, schedule_id)` | 查询与维护频道日程 <DocHint label="配额说明" kind="limit" text="省略 `since` 时返回当天日程，`create_schedule()` 参数为 `(channel_id, name, start_timestamp, end_timestamp, jump_channel_id, remind_type)`。\n创建、更新与删除操作需要频道管理员权限，单个管理员每日限 10 次，单个频道每日限 100 次。" /> |
 | 论坛帖子 | `get_threads(channel_id)`、`get_thread_detail(channel_id, thread_id)`、`post_thread(channel_id, title, content, format)`、`delete_thread(channel_id, thread_id)` | 查询、发表与删除论坛帖子 <DocHint label="正文格式" kind="detail" text="`format` 支持 4 种取值，分别为 `1`（普通文本）、`2`（HTML）、`3`（Markdown）与 `4`（JSON）。" /> |
 | 语音子频道 | `get_voice_members(channel_id)`、`update_audio(channel_id, audio_control)`、`on_microphone(channel_id)`、`off_microphone(channel_id)` | 查询在线成员、控制播放与上下麦 <DocHint label="权限要求" kind="limit" text="`get_voice_members()` 仅私域机器人可用。\n音频播放与上下麦接口仅对已申请权限的音频类机器人开放。" /> |
 
@@ -80,7 +79,7 @@ await client.api.update_channel_role_permissions(channel_id, role_id, remove=Per
 
 <NoticeBox type="warning">
 
-平台已下线频道公告接口（`POST /guilds/{guild_id}/announces` 与 `DELETE /guilds/{guild_id}/announces/{message_id}`）。 <DocHint label="遗留方法" kind="limit" text="SDK 仅保留 `create_announce(guild_id, channel_id, message_id)`、`create_recommend_announce(guild_id, announces_type, recommend_channels)` 与 `delete_announce(guild_id, message_id='all')` 以维持兼容，调用时会发出 `DeprecationWarning`。" />
+平台已下线频道公告与频道日程接口，SDK 保留对应遗留方法以维持历史兼容，调用时均会发出 `DeprecationWarning`。 <DocHint label="频道公告" kind="limit" text="对应已下线路径 `POST /guilds/{guild_id}/announces` 与 `DELETE /guilds/{guild_id}/announces/{message_id}`。\n遗留方法包括 `create_announce(guild_id, channel_id, message_id)`、`create_recommend_announce(guild_id, announces_type, recommend_channels)` 与 `delete_announce(guild_id, message_id='all')`。" /> <DocHint label="频道日程" kind="limit" text="对应已下线路径 `/channels/{channel_id}/schedules` 下的 `GET`、`POST`、`PATCH`、`DELETE` 共 5 个接口。\n遗留方法包括 `get_schedules()`、`get_schedule()`、`create_schedule()`、`update_schedule()` 与 `delete_schedule()`，关联类型 `Schedule`（`botpy.types.schedule`）同样仅为历史兼容保留。" />
 
 </NoticeBox>
 

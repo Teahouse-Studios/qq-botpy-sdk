@@ -30,7 +30,34 @@ client = MyClient(intents=botpy.Intents(public_messages=True))
 | `reply_target` | `ReplyTarget` 实例，用于沿原会话回复 <DocHint label="内部字段" kind="detail" text="包含 `scope`（`'c2c'`、`'group'`、`'channel'` 或 `'dm'`）、`target_id`、`message_id` 与 `event_id`。" /> |
 | `author_id`、`author_name`、`author_avatar`、`author_union_openid`、`author_is_bot` | 发送者标识、昵称、头像与机器人标记 |
 | `attachments` | `InboundAttachment` 列表 <DocHint label="附件字段" kind="detail" text="提供 `url`、`filename`、`content_type`、`size`、`width`、`height`、`voice_wav_url` 与 `asr_refer_text`。" /> |
-| `message_type`、`ark_type`、`ark_data`、`msg_elements`、`metadata`、`raw` | 消息类型编号、结构化卡片与原始事件数据 |
+| `mentions` | `InboundMention` 列表，记录被提及成员信息 <DocHint label="提及字段" kind="detail" text="提供 `id`、`username`、`bot`、`member_openid`、`member_role`、`member_nickname`、`is_you`、`scope`（`'single'` 或 `'all'`）、`avatar` 与 `union_openid`，兼容字典下标读取。\n群聊全量消息正文中成员提及按 `<@member_openid>` 或 `<@all>` 格式编码。" /> |
+| `nudge` | `NudgeInfo` 实例，仅在戳一戳事件（`message_type == MessageType.NUDGE`，即 `104`）中提供 <DocHint label="戳一戳" kind="detail" text="包含 `from_user`、`to_user`（`NudgeUser`）与 `action`（默认 `'戳一戳'`），同时兼容 `['from']`、`['to']`、`['action']` 字典键读取。\n单聊提供 `user_openid`，群聊提供 `member_openid`、`member_nickname`、`bot` 与 `is_you`，`content` 为戳一戳提示文案。" /> |
+| `message_type`、`ark_type`、`ark_data`、`msg_elements`、`metadata`、`raw` | 消息类型编号、结构化卡片与原始事件数据 <DocHint label="类型编号" kind="detail" text="群聊与单聊 `message_type` 包括 `0`（普通文本）、`3`（结构化卡片）、`101`（并行消息）、`102`（聊天记录）、`103`（引用消息）与 `104`（`MessageType.NUDGE`，戳一戳）。\n`metadata` 同时保留原始 `mentions` 与 `nudge` 字典。" /> |
+
+### 戳一戳消息
+
+单聊与群聊收到戳一戳事件时，`message_type` 为 `MessageType.NUDGE`（`104`），`nudge` 解析为 `NudgeInfo`（可从 `botpy.protocol` 导入 `NudgeInfo`、`NudgeUser` 与 `parse_nudge`）。示例：
+
+```python
+import botpy
+from botpy.protocol import InboundMessage, MessageType
+
+
+class MyClient(botpy.Client):
+    async def on_message(self, message: InboundMessage):
+        if message.message_type == MessageType.NUDGE and message.nudge is not None:
+            sender = message.nudge.from_user
+            target = message.nudge.to_user
+            if target is not None and target.is_you is False:
+                return
+            action = message.nudge.action or "戳一戳"
+            name = (sender.member_nickname or sender.username) if sender else "成员"
+            await self.send_text(message.reply_target, f"收到来自 {name} 的{action}。")
+```
+
+说明：
+
+- 群聊戳一戳中，`to_user.is_you` 标识接收者是否为当前机器人自身，单聊场景下该字段为 `None`。 <DocHint label="类型定义" kind="detail" text="`C2CNudgeUser`、`GroupNudgeUser`、`NudgeUser`、`Nudge`、`C2CUser`、`GroupUser` 与 `GroupMentionsUser` 定义于 `botpy.types.gateway`，并在 `botpy.types.message` 重新导出。" />
 
 ## 订阅事件
 
@@ -66,8 +93,8 @@ empty_intents.group_member_event = True
 | `direct_message` | `1 << 12` | 频道私聊（DM）消息、删除事件 | 公域 |
 | `open_forum_event` | `1 << 18` | 开放论坛主题、帖子、评论事件 | 公域 |
 | `audio_or_live_channel_member` | `1 << 19` | 音视频或直播子频道成员进出事件 | 公域 |
-| `group_member_event` | `1 << 24` | 群成员加入、移除事件 | 公域 |
-| `public_messages` | `1 << 25` | 群聊消息、单聊消息、群管理事件、好友管理事件 | 公域 |
+| `group_member_event` | `1 << 24` | 群成员加入、移除与入群申请事件 <DocHint label="覆盖事件" kind="detail" text="涵盖 `GROUP_MEMBER_ADD`、`GROUP_MEMBER_REMOVE` 与 `GROUP_JOIN_REQUEST`。" /> | 公域 |
+| `public_messages` | `1 << 25` | 群聊消息、单聊消息、群管理、好友管理与订阅消息授权状态事件 <DocHint label="订阅授权" kind="detail" text="订阅消息授权状态事件对应 `SUBSCRIBE_MESSAGE_STATUS`，可通过经典回调 `on_subscribe_message_status` 或 `botpy.protocol.normalize_subscribe_message_status()` 解析。" /> | 公域 |
 | `interaction` | `1 << 26` | 按钮点击等互动事件 | 公域 |
 | `message_audit` | `1 << 27` | 频道消息审核通过、拒绝事件 | 公域 |
 | `forums` | `1 << 28` | 私域论坛主题、帖子、评论、审核事件 | 仅私域机器人 |
@@ -131,7 +158,7 @@ class MyClient(botpy.Client):
         await message.reply(content=f"单聊消息：{message.content}")
 ```
 
-`GroupMessage`、`C2CMessage`、`Message` 与 `DirectMessage` 均支持类方法 `from_inbound(api, message, *, sender=None)` 从 `InboundMessage` 构造兼容视图。 <DocHint label="扩展字段" kind="detail" text="`GroupMessage` 与 `C2CMessage` 提供 `message_type`、`ark_data`、`msg_elements`、`ark_type` 与 `message_scene`。\n`ark_type` 解析的最大递归层级为 32 层。" />
+`GroupMessage`、`C2CMessage`、`Message` 与 `DirectMessage` 均支持类方法 `from_inbound(api, message, *, sender=None)` 从 `InboundMessage` 构造兼容视图，其附件对象均保留 `voice_wav_url` 与 `asr_refer_text` 语音字段。 <DocHint label="扩展字段" kind="detail" text="`GroupMessage` 与 `C2CMessage` 提供 `message_type`、`nudge`（`NudgeInfo`）、`ark_data`、`msg_elements`、`ark_type` 与 `message_scene`，`ark_type` 解析的最大递归层级为 32 层。\n`GroupMessage.mentions` 元素提供 `is_you` 与 `scope` 属性，对应类型 `GroupMentionsUser` 可从 `botpy.types.gateway` 或 `botpy.types.message` 导入。" /> <DocHint label="订阅事件" kind="detail" text="`SUBSCRIBE_MESSAGE_STATUS` 对应经典回调 `on_subscribe_message_status(self, event)`（`SubscribeMessageStatusEvent`），也可通过 `botpy.protocol.normalize_subscribe_message_status()` 转换为 `SubscribeMessageStatus`。" />
 
 ## 下一步
 

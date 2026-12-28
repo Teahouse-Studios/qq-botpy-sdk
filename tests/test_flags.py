@@ -33,6 +33,14 @@ class IntentsTestCase(unittest.TestCase):
         self.assertEqual(1863062531, intents.value)
         self.assertTrue(intents.group_member_event)
 
+    def test_group_join_request_belongs_to_group_member_event_doc(self):
+        group_member_doc = botpy.Intents.group_member_event.__doc__ or ""
+        public_messages_doc = botpy.Intents.public_messages.__doc__ or ""
+
+        self.assertIn("on_group_join_request", group_member_doc)
+        self.assertNotIn("on_group_join_request", public_messages_doc)
+        self.assertIn("on_subscribe_message_status", public_messages_doc)
+
 
 if __name__ == "__main__":
     unittest.main()

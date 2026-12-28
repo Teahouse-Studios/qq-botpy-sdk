@@ -2071,6 +2071,7 @@ class PipelineIntegrationTests(unittest.TestCase):
             self.assertNotIn("<DocsHome", text, f"{rel} 不应包含站点专用组件 <DocsHome>")
             self.assertNotIn("{{sdk.", text, f"{rel} 不应包含未展开的模板变量")
             self.assertNotIn("2.4.1", text, f"{rel} 不应包含硬编码旧版本号")
+            self.assertNotIn("3.0.0", text, f"{rel} 不应包含硬编码旧版本号")
             self.assertNotIn("/reference/doc-index", text, f"{rel} 不应引用已移除的文档索引路由")
         for rel in ("README.md", "README.rst", "docs/README.md"):
             text = (REPO_ROOT / rel).read_text(encoding="utf-8")
@@ -2089,6 +2090,10 @@ class PipelineIntegrationTests(unittest.TestCase):
                 theme_root = tmp_path / "theme"
                 _create_fake_theme(theme_root)
             src_dir = tmp_path / "src"
+
+            project_meta = metadata.load_project_metadata(REPO_ROOT)
+            self.assertEqual(project_meta.version, "4.0.1")
+            expected_version_tag = f"v{project_meta.version}"
 
             summary = pipeline.generate_site(REPO_ROOT, theme_root, src_dir, base="/qq-botpy-sdk/")
             self.assertGreaterEqual(summary.page_count, 400)
@@ -2164,7 +2169,7 @@ class PipelineIntegrationTests(unittest.TestCase):
             self.assertNotIn("roles", home_payload)
             self.assertNotIn("start", home_payload["sections"])
             self.assertEqual(home_payload["topics"][0]["href"], "/getting-started/installation")
-            self.assertEqual(home_payload["stats"][0]["value"], "v3.0.0")
+            self.assertEqual(home_payload["stats"][0]["value"], expected_version_tag)
             self.assertFalse((src_dir / "reference" / "doc-index.md").exists())
             docs_home_path = src_dir / ".vitepress" / "theme" / "components" / "content" / "DocsHome.vue"
             self.assertTrue(docs_home_path.is_file())
@@ -2184,7 +2189,7 @@ class PipelineIntegrationTests(unittest.TestCase):
             self.assertNotIn('variant="mesh"', docs_home_vue)
 
             api_index_md = (src_dir / "api" / "index.md").read_text(encoding="utf-8")
-            self.assertIn("- 当前版本：`v3.0.0`", api_index_md)
+            self.assertIn(f"- 当前版本：`{expected_version_tag}`", api_index_md)
             self.assertIn("- Python 版本要求：`>=3.10,<4.0`", api_index_md)
             self.assertNotIn("#botpy-", api_index_md)
             self.assertIn("## 运行环境", api_index_md)
@@ -2205,20 +2210,23 @@ class PipelineIntegrationTests(unittest.TestCase):
             self.assertNotIn("、 [`", client_api_md)
 
             config_mts = (src_dir / ".vitepress" / "config.mts").read_text(encoding="utf-8")
-            self.assertIn('"version": "v3.0.0"', config_mts)
+            self.assertIn(f'"version": "{expected_version_tag}"', config_mts)
             self.assertNotIn("2.4.1", config_mts)
+            self.assertNotIn("3.0.0", config_mts)
             self.assertNotIn("/reference/doc-index", config_mts)
 
             install_md = (src_dir / "getting-started" / "installation.md").read_text(encoding="utf-8")
-            self.assertIn("当前版本为 v3.0.0", install_md)
+            self.assertIn(f"当前版本为 {expected_version_tag}", install_md)
             self.assertIn("Python 3.10 及以上版本", install_md)
             self.assertIn("Python 版本要求为 >=3.10,<4.0", install_md)
             self.assertNotIn("{{sdk.", install_md)
             self.assertNotIn("2.4.1", install_md)
+            self.assertNotIn("3.0.0", install_md)
 
             for md_file in src_dir.rglob("*.md"):
                 md_text = md_file.read_text(encoding="utf-8")
                 self.assertNotIn("2.4.1", md_text, f"{md_file} 不应包含旧版本号 2.4.1")
+                self.assertNotIn("3.0.0", md_text, f"{md_file} 不应包含旧版本号 3.0.0")
                 self.assertNotIn("/reference/doc-index", md_text, f"{md_file} 不应包含已移除路由 /reference/doc-index")
             for subgroup_label in (
                 "消息收发",

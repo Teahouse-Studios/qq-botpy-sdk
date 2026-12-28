@@ -1,34 +1,49 @@
 # -*- coding: utf-8 -*-
 from typing import List, Optional
+import warnings
 
 from ..http import Route
 from ..types import schedule
 
 
 class ScheduleAPIMixin:
-    """频道日程管理相关接口。"""
+    """频道日程管理相关接口（已下线，保留历史兼容）。"""
 
     async def get_schedules(self, channel_id: str, since: Optional[str] = None) -> List[schedule.Schedule]:
-        """获取日程子频道中的日程列表。
+        """获取日程子频道中的日程列表（已下线，仅为历史兼容保留）。
+
+        平台已下线 ``GET /channels/{channel_id}/schedules`` 接口，该方法仅保留历史定义以维持兼容。
 
         :param channel_id: 日程子频道 ID。
         :param since: 起始时间戳，传入时返回结束时间晚于该值的日程列表，省略时返回当天日程列表。
         :return: 日程字典数据列表。
         """
 
+        warnings.warn(
+            "GET /channels/{channel_id}/schedules 频道日程接口已下线，该方法仅为历史兼容保留。",
+            DeprecationWarning,
+            stacklevel=2,
+        )
         route = Route("GET", "/channels/{channel_id}/schedules", channel_id=channel_id)
         if since is not None:
             return await self._http.request(route, params={"since": since})
         return await self._http.request(route)
 
     async def get_schedule(self, channel_id: str, schedule_id: str) -> schedule.Schedule:
-        """获取日程子频道中指定日程的详情。
+        """获取日程子频道中指定日程的详情（已下线，仅为历史兼容保留）。
+
+        平台已下线 ``GET /channels/{channel_id}/schedules/{schedule_id}`` 接口，该方法仅保留历史定义以维持兼容。
 
         :param channel_id: 日程子频道 ID。
         :param schedule_id: 日程 ID。
         :return: 日程字典数据。
         """
 
+        warnings.warn(
+            "GET /channels/{channel_id}/schedules/{schedule_id} 频道日程接口已下线，该方法仅为历史兼容保留。",
+            DeprecationWarning,
+            stacklevel=2,
+        )
         route = Route(
             "GET",
             "/channels/{channel_id}/schedules/{schedule_id}",
@@ -46,9 +61,9 @@ class ScheduleAPIMixin:
         jump_channel_id: str,
         remind_type: schedule.RemindType,
     ) -> schedule.Schedule:
-        """在日程子频道中创建日程。
+        """在日程子频道中创建日程（已下线，仅为历史兼容保留）。
 
-        要求操作人具备频道管理权限（机器人需要管理员权限）。单个管理员每日限 10 次，单个频道每日限 100 次。
+        平台已下线 ``POST /channels/{channel_id}/schedules`` 接口，该方法仅保留历史定义以维持兼容。
 
         :param channel_id: 日程子频道 ID。
         :param name: 日程名称。
@@ -60,6 +75,11 @@ class ScheduleAPIMixin:
         :return: 创建后的日程字典数据。
         """
 
+        warnings.warn(
+            "POST /channels/{channel_id}/schedules 频道日程接口已下线，该方法仅为历史兼容保留。",
+            DeprecationWarning,
+            stacklevel=2,
+        )
         payload = {
             "schedule": {
                 "name": name,
@@ -82,7 +102,9 @@ class ScheduleAPIMixin:
         jump_channel_id: str,
         remind_type: schedule.RemindType,
     ) -> schedule.Schedule:
-        """修改日程信息，要求操作人具备频道管理权限（机器人需要管理员权限）。
+        """修改日程信息（已下线，仅为历史兼容保留）。
+
+        平台已下线 ``PATCH /channels/{channel_id}/schedules/{schedule_id}`` 接口，该方法仅保留历史定义以维持兼容。
 
         :param channel_id: 日程子频道 ID。
         :param schedule_id: 日程 ID。
@@ -95,6 +117,11 @@ class ScheduleAPIMixin:
         :return: 更新后的日程字典数据。
         """
 
+        warnings.warn(
+            "PATCH /channels/{channel_id}/schedules/{schedule_id} 频道日程接口已下线，该方法仅为历史兼容保留。",
+            DeprecationWarning,
+            stacklevel=2,
+        )
         payload = {
             "schedule": {
                 "name": name,
@@ -113,13 +140,20 @@ class ScheduleAPIMixin:
         return await self._http.request(route, json=payload)
 
     async def delete_schedule(self, channel_id: str, schedule_id: str) -> str:
-        """删除日程，要求操作人具备频道管理权限（机器人需要管理员权限）。
+        """删除日程（已下线，仅为历史兼容保留）。
+
+        平台已下线 ``DELETE /channels/{channel_id}/schedules/{schedule_id}`` 接口，该方法仅保留历史定义以维持兼容。
 
         :param channel_id: 日程所属子频道 ID。
         :param schedule_id: 要删除的日程 ID。
         :return: 响应字符串。
         """
 
+        warnings.warn(
+            "DELETE /channels/{channel_id}/schedules/{schedule_id} 频道日程接口已下线，该方法仅为历史兼容保留。",
+            DeprecationWarning,
+            stacklevel=2,
+        )
         route = Route(
             "DELETE",
             "/channels/{channel_id}/schedules/{schedule_id}",

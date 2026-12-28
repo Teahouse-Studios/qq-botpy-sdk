@@ -16,6 +16,10 @@
 | `on_group_msg_receive` / `on_group_msg_reject` | `on_group_bot_recv_scope_change` | 平台当前使用 `GROUP_BOT_RECV_SCOPE_CHANGE` 替代已下线的 2 个事件。旧回调保留兼容并发出 `DeprecationWarning`。 |
 | `on_message_group_member_add` / `on_message_group_member_remove` | `on_group_member_add` / `on_group_member_remove` | 群成员进出标准回调名称。未定义新回调时兼容回退至旧名称。 |
 | `create_announce` / `create_recommend_announce` / `delete_announce` | 停止依赖频道公告接口 | 平台已下线频道公告接口。SDK 保留方法并发出 `DeprecationWarning`。 |
+| `get_schedules` / `get_schedule` / `create_schedule` / `update_schedule` / `delete_schedule` | 停止依赖频道日程接口 | 平台已下线频道日程接口。SDK 保留 5 个方法与 `Schedule` 类型以维持兼容，调用时会发出 `DeprecationWarning`。 |
+| `batch_remove_group_members(..., add_to_member_blacklist=...)` | 省略该参数，加入群黑名单请调用 `add_group_member_blacklist()` | 平台批量移除接口仅接收 `member_openids`，响应仅包含 `remove_members_result`。明确传入非 `None` 值会触发 `DeprecationWarning`，请求体仍仅发送 `member_openids`（`decline_group_join_request()` 仍支持 `add_to_member_blacklist`）。 |
+| 仅启用 `Intents(public_messages=True)` 监听 `on_group_join_request` | 同时启用 `Intents(group_member_event=True)` | `GROUP_JOIN_REQUEST` 属于 `group_member_event`（`1 << 24`）事件通道，需要启用该标志位才能收到入群申请事件。 |
+| `ReconnectPolicy.INSUFFICIENT_INTENTS` / `DISALLOWED_INTENTS` | `ReconnectPolicy.BOT_OFFLINE` / `BOT_BANNED` | 关闭代码 `4914`（机器人已下架）与 `4915`（机器人已封禁）的新常量名称，旧名称保留为兼容别名。 |
 | `botpy.ext.cog_apscheduler.scheduler` | `create_scheduler()` 后调用 `scheduler.start()` | 模块导入时调度器保持未启动状态。直接访问 `scheduler` 会按需创建并发出 `DeprecationWarning`。 |
 | `botpy.ext.command_util.Commands` | `SlashCommandRouter` / `slash_command()` | 旧版命令装饰器会发出 `DeprecationWarning`，建议使用中间件命令路由。 |
 | `AuthenticationFailedError` / `ForbiddenError` | `AuthenticationError` | HTTP `401`、`403` 的兼容异常名称，作为 `AuthenticationError` 子类保留。 |
@@ -39,13 +43,14 @@
 - **统一代理**：`Client(proxy=...)` 同时作用于 REST API、访问令牌请求、WebSocket 网关。代理配置无效时，构造阶段会立即抛出 `ValueError`。
 - **共享连接池**：`BotHttp`、`ApiClient`、`TokenManager`、`Token` 支持传入可选 `http_client`（`httpx.AsyncClient` 实例）。外部传入时由调用方关闭。未传入时由 `BotHttp` 创建 1 个共享连接池，并在 `close()` 时统一关闭。
 - **WebSocket 网关**：网关模块封装为 `GatewayTransport`、`GatewayShardPool`、`GatewayWebSocket`。默认按目标分片等待就绪（`gateway_ready_policy="shard"`，`gateway_send_timeout=30.0` 秒）。首次尝试前超时会抛出 `attempts=0` 的 `TransportError`。需要全部分片就绪时请传入 `gateway_ready_policy="all"`，参见 [WebSocket 网关](docs/production/gateway.md)。
-- **心跳超时**：网关要求心跳收到 Opcode 11 确认，超时 1 个周期会主动断开连接并尝试恢复。遇到 `4914`、`4915` 等致命关闭代码时，`ReconnectPolicy` 会立即停止重连。
+- **心跳超时**：网关要求心跳收到 Opcode 11 确认，超时 1 个周期会主动断开连接并尝试恢复。
+- **关闭代码分类**：`ReconnectPolicy` 对 `4009`（连接过期）保留会话以发起 Resume，对 `4001`、`4002`、`4010`–`4014`、`4914`（机器人已下架，仅允许连接沙箱环境）与 `4915`（机器人已封禁）立即停止重连。
 - **Webhook 保护**：内置 `AsyncioWebhookServer` 默认启用 `read_timeout=10.0`（超时返回 HTTP `408`）并限制 `max_connections=128`（超过上限时返回 HTTP `503`），支持分块传输编码，参见 [Webhook 部署](docs/production/webhook.md)。
 - **关闭客户端**：退出 `async with client:` 或调用 `await client.close()` 时，客户端先停止事件传输，取消未完成的回调任务和活跃流式会话。随后关闭会话存储，停止后台同步任务，最后关闭共享连接池。
 
 ## 错误处理
 
-- **结构化 HTTP 异常**：HTTP `400`、`422` 映射为 `BadRequestError(ApiError)`。HTTP `401`、`403` 或 `err_code == 40011027` 映射为 `AuthenticationError`。`ServerError` 仅用于 `5xx` 响应。
+- **结构化 HTTP 异常**：HTTP `400`、`422` 映射为 `BadRequestError(ApiError)`。HTTP `401`、`403`、`err_code == 40011027` 以及令牌接口在 HTTP `200` 响应体返回的非 `0` 业务错误均映射为 `AuthenticationError`。`ServerError` 仅用于 `5xx` 响应。
 - **异常辅助属性**：`ApiError` 优先提取 `err_code`、`X-Tps-trace-Id`，提供 `is_server_error`、`is_token_expired`、`is_retryable`、`is_relation_invalid`、`is_daily_proactive_limit` 只读属性，参见[错误处理](docs/production/error-handling.md)。
 - **HTTP 层重试**：`ApiClient` 遇到 HTTP `401` 或 `40011027` 时刷新令牌并重试 1 次。遇到 `50000000` 至 `59999999` 内部错误时采用带抖动的退避重试。`POST`、`PATCH` 仅在传入 `retry_unsafe=True` 时重试状态码错误。
 - **策略分层**：直接调用 `BotAPI.post_group_message()`、`post_c2c_message()`、`post_c2c_typing()` 仅发起单次请求。被动回复重试、幂等重发由 `MessageSendPolicy` 承担。
@@ -55,6 +60,7 @@
 - **默认启用出站限制**：`Client`、`BotHttp` 默认启用 `RateLimiter` 队列化令牌桶并处理 HTTP `429` 退避。停用时需要传入 `rate_limit=False`。
 - **认证档位**：主动消息配额默认按已认证档位（`"certified"`）计算。未通过企业或个人认证的机器人必须配置 `rate_limit={"certification": "unverified"}`，参见[频率限制](docs/production/rate-limits.md)。
 - **优先级调度**：被动回复默认使用 `RequestPriority.INTERACTIVE`，主动消息使用 `RequestPriority.BULK`。每连续放行 4 个高或常规优先级请求后，放行 1 个低优先级请求（`low_priority_interval`）。启用 `max_concurrency` 时先获取令牌再占用并发槽位。
+- **群状态路由配额**：`GET /v2/groups/{}/bot_state` 的默认配额为每秒 30 次，与 `GET /v2/groups/{}/info` 和 `GET /v2/groups/{}/announces` 一致。
 
 ## 消息发送
 
@@ -63,9 +69,11 @@
 - **Markdown 开关**：启用 `Client(markdown_support=True)` 后，`send_text()` 默认以原生 Markdown 格式发送。原生 Markdown 无需申请权限即可使用。
 - **被动回复上限**：单聊（C2C）、群聊被动回复有效期均为 60 分钟。单聊每条 `msg_id` 默认最多回复 4 次，群聊默认 5 次（开发者为群主或管理员时可配置 `ReplyLimiter(group_limit=50)`）。
 - **超过上限自动回退**：群消息 `msg_id` 在群聊、单聊回复中共用群聊上限。超过上限或过期后自动转为主动消息发送，参见[发送消息](docs/messaging/sending-messages.md)。
-- **发送失败处置**：`Client.send()` 通过 `MessageSendPolicy` 自动处理被动上下文失效回退和可重试错误退避，遇到 `40054005` 时会更换 `msg_seq` 重发。总时长上限为 60 秒，超时抛出 `MessageSendTimeoutError`。
+- **发送失败处置**：`Client.send()` 通过 `MessageSendPolicy` 处理被动回复回退（12 个代码，包含 `40034031` 与 `40034036`）及可重试退避，遇到去重代码 `40034014` 或 `40054005` 时更换 `msg_seq` 重发。总时长上限为 60 秒，超时抛出 `MessageSendTimeoutError`。
+- **配额与异步受理**：配额类错误代码 `40034100` 归入 `UNREACHABLE_CODES` 并立即抛出异常，安全审核提交成功代码 `40034120` 归入 `ACCEPTED_ERR_CODES` 按成功处理。
 - **主动消息重发**：主动消息发送结果未知时默认抛出异常。需要自动重发时，可配置 `MessageSendPolicy(replay_ambiguous_proactive=True)`。
-- **频道接口参数**：`create_channel()` 保留值为 `0` 的数值参数。`patch_guild_message()` 默认参数为 `keyboard=None`。`get_schedules()` 通过查询参数 `params` 传递 `since`。
+- **频道接口参数**：`create_channel()` 保留值为 `0` 的数值参数。`patch_guild_message()` 默认参数为 `keyboard=None`。频道日程 5 个遗留方法仅为历史兼容保留并触发 `DeprecationWarning`。
+- **群管理参数上限**：`set_group_member_mutes()` 单次最多操作 20 名成员，`get_group_join_requests()` 与 `get_group_join_approval_strategies()` 的 `limit` 上限均为 50，参见[群管理](docs/features/group-management.md)。
 
 ## 单聊流式回复
 
@@ -74,7 +82,7 @@
 
 ## 消息撤回
 
-- `recall_message()`、`recall_group_message()`、`recall_c2c_message()` 针对 `40062003`、`40064004`、`40064009`、`40064010`、`50065001` 分别抛出 `MessageRecallError` 子类。
+- `recall_message()`、`recall_group_message()`、`recall_c2c_message()` 针对 `40062003`、`40064004`、`40064007`、`40064008`、`40064009`、`40064010`、`40064011`、`50065001` 分别抛出对应的 `MessageRecallError` 子类。
 - 这些异常均为 `ApiError` 子类，携带 `original_error`、`reason` 属性。按子类捕获时，请将子类 `except` 分支写在 `except ApiError` 之前。
 
 ## 媒体处理

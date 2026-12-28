@@ -1,4 +1,4 @@
-from typing import TYPE_CHECKING, Any, Dict
+from typing import TYPE_CHECKING, Any, Dict, Mapping, Optional
 
 if TYPE_CHECKING:
     from .api import BotAPI
@@ -27,18 +27,108 @@ class GroupManageEvent:
 
 
 class C2CManageEvent:
+    """单聊好友变更及主动消息开关事件模型。"""
+
     __slots__ = (
         "_api",
         "event_id",
         "timestamp",
         "openid",
+        "scene",
+        "scene_param",
+        "short_code",
+        "author",
     )
+
+    class _Author:
+        def __init__(self, data):
+            data = data if isinstance(data, Mapping) else {}
+            self.union_openid = data.get("union_openid", None)
+
+        def __getitem__(self, key: str):
+            if key == "union_openid":
+                return self.union_openid
+            raise KeyError(key)
+
+        def get(self, key: str, default=None):
+            if key == "union_openid":
+                return self.union_openid
+            return default
+
+        def __contains__(self, key: object) -> bool:
+            return key == "union_openid" and self.union_openid is not None
+
+        def __repr__(self):
+            return str(self.__dict__)
 
     def __init__(self, api: "BotAPI", event_id: Any, data: Dict):
         self._api = api
+        data = data if isinstance(data, Mapping) else {}
         self.event_id = event_id
         self.timestamp = data.get("timestamp", None)
         self.openid = data.get("openid", None)
+        self.scene = data.get("scene", None)
+        self.scene_param = data.get("scene_param", None)
+        self.short_code = data.get("short_code", None)
+        self.author = self._Author(data.get("author") or {})
+
+    @property
+    def union_openid(self) -> Optional[str]:
+        """返回事件中用户的跨应用统一 OpenID。"""
+
+        return self.author.union_openid
+
+    def __repr__(self):
+        return str({items: str(getattr(self, items)) for items in self.__slots__ if not items.startswith("_")})
+
+
+class SubscribeMessageStatusEvent:
+    """订阅消息授权状态变更事件（``SUBSCRIBE_MESSAGE_STATUS``）。"""
+
+    __slots__ = (
+        "_api",
+        "event_id",
+        "group_openid",
+        "openid",
+        "result",
+    )
+
+    class _TemplateResult:
+        def __init__(self, data):
+            data = data if isinstance(data, Mapping) else {}
+            self.template_id = data.get("template_id", None)
+            self.custom_template_id = data.get("custom_template_id", None)
+            self.op = data.get("op", None)
+            self.subscribe_id = data.get("subscribe_id", None)
+            self.subscribe_ts = data.get("subscribe_ts", None)
+            self.update_ts = data.get("update_ts", None)
+
+        def __getitem__(self, key: str):
+            if key in self.__dict__:
+                return self.__dict__[key]
+            raise KeyError(key)
+
+        def get(self, key: str, default=None):
+            return self.__dict__.get(key, default)
+
+        def __contains__(self, key: object) -> bool:
+            return isinstance(key, str) and key in self.__dict__ and self.__dict__[key] is not None
+
+        def __repr__(self):
+            return str(self.__dict__)
+
+    def __init__(self, api: "BotAPI", event_id: Any, data: Dict):
+        self._api = api
+        data = data if isinstance(data, Mapping) else {}
+        self.event_id = event_id
+        self.group_openid = data.get("group_openid", None)
+        self.openid = data.get("openid", None)
+        raw_results = data.get("result")
+        self.result = (
+            [self._TemplateResult(item) for item in raw_results if isinstance(item, Mapping)]
+            if isinstance(raw_results, list)
+            else []
+        )
 
     def __repr__(self):
         return str({items: str(getattr(self, items)) for items in self.__slots__ if not items.startswith("_")})

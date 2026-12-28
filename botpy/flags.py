@@ -106,7 +106,7 @@ class Intents(BaseFlags):
     """事件订阅标志位集合。
 
     支持的事件通道包括 ``public_messages``（群聊与 C2C 公域消息及管理事件）、
-    ``group_member_event``（群成员事件）、``public_guild_messages``（公域频道消息事件）、
+    ``group_member_event``（群成员与入群申请事件）、``public_guild_messages``（公域频道消息事件）、
     ``guild_messages``（私域频道消息事件）、``direct_message``（频道私聊事件）、
     ``guild_message_reactions``（表情表态事件）、``guilds``（频道事件）、
     ``guild_members``（频道成员事件）、``interaction``（互动事件）、
@@ -256,9 +256,9 @@ class Intents(BaseFlags):
 
     @Flag
     def group_member_event(self):
-        """是否启用群成员进出事件的监听。
+        """是否启用群成员与入群申请事件的监听。
 
-        关联回调包括 ``on_group_member_add`` 和 ``on_group_member_remove``。
+        关联回调包括 ``on_group_member_add``、``on_group_member_remove`` 和 ``on_group_join_request``。
         """
         return 1 << 24
 
@@ -269,12 +269,12 @@ class Intents(BaseFlags):
         关联回调包括：
 
         - ``on_group_at_message_create``：收到群聊 @ 机器人消息。
+        - ``on_message_group_create``：收到群聊全量消息。
         - ``on_c2c_message_create``：收到单聊消息。
         - ``on_group_add_robot``：机器人加入群聊。
         - ``on_group_del_robot``：机器人退出群聊。
         - ``on_group_msg_reject``：群消息接收停用（已下线，请使用 ``on_group_bot_recv_scope_change``）。
         - ``on_group_msg_receive``：群消息接收启用（已下线，请使用 ``on_group_bot_recv_scope_change``）。
-        - ``on_group_join_request``：用户申请加入群聊。
         - ``on_group_bot_proactive_msg_change``：机器人主动消息开关变更。
         - ``on_group_bot_recv_scope_change``：机器人接收消息范围变更。
         - ``on_group_member_role_change``：群成员角色变更。
@@ -283,6 +283,7 @@ class Intents(BaseFlags):
         - ``on_friend_del``：用户删除机器人。
         - ``on_c2c_msg_reject``：用户停用机器人主动消息。
         - ``on_c2c_msg_receive``：用户启用机器人主动消息。
+        - ``on_subscribe_message_status``：订阅消息授权状态变更。
         """
         return 1 << 25
 

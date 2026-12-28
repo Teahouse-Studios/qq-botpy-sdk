@@ -5,13 +5,13 @@ from functools import lru_cache
 import json
 import re
 import time
-from typing import Any, Callable, Optional, Pattern
+from typing import Any, Callable, Mapping, Optional, Pattern
 
 from .._internal.async_utils import maybe_await
 from .base import Middleware, MiddlewareContext, resolve_client_app_id
 
 
-_MENTION_RE = re.compile(r"<@!?\d+>\s*")
+_MENTION_RE = re.compile(r"<@!?[A-Za-z0-9_-]+>\s*")
 _WHITESPACE_RE = re.compile(r"\s+")
 _OLD_FACE_RE = re.compile(r"\[<face,id=(\d+)/?>]")
 _NEW_FACE_RE = re.compile(r'<faceType=\d+,faceId="[^"]*",ext="([^"]*)">')
@@ -83,6 +83,45 @@ def message_filter(
     return middleware
 
 
+def _collect_bot_mention_targets(
+    context: MiddlewareContext,
+    explicit_bot_id: Optional[str],
+) -> list[str]:
+    targets: list[str] = []
+    seen: set[str] = set()
+
+    def add(candidate: Any) -> None:
+        if not isinstance(candidate, str):
+            return
+        text = candidate.strip()
+        if text and text not in seen:
+            seen.add(text)
+            targets.append(text)
+
+    resolved_bot_id = explicit_bot_id or resolve_client_app_id(context.client)
+    if resolved_bot_id is not None:
+        add(str(resolved_bot_id))
+
+    for mention in getattr(context.message, "mentions", ()) or ():
+        if getattr(mention, "is_you", None) is True:
+            add(getattr(mention, "member_openid", None))
+            add(getattr(mention, "id", None))
+            if getattr(mention, "scope", None) == "all":
+                add("all")
+
+    metadata = context.message.metadata
+    raw_mentions = metadata.get("mentions") if isinstance(metadata, Mapping) else None
+    if isinstance(raw_mentions, list):
+        for item in raw_mentions:
+            if isinstance(item, Mapping) and item.get("is_you") is True:
+                add(item.get("member_openid"))
+                add(item.get("id"))
+                if item.get("scope") == "all":
+                    add("all")
+
+    return targets
+
+
 def content_sanitizer(
     *,
     strip_bot_mention: bool = True,
@@ -100,9 +139,8 @@ def content_sanitizer(
         if strip_all_mentions:
             content = _MENTION_RE.sub("", content)
         elif strip_bot_mention:
-            resolved_bot_id = bot_id or resolve_client_app_id(context.client)
-            if resolved_bot_id:
-                content = _bot_mention_regex(str(resolved_bot_id)).sub("", content)
+            for target in _collect_bot_mention_targets(context, bot_id):
+                content = _bot_mention_regex(target).sub("", content)
 
         if parse_face_tags:
             content = _OLD_FACE_RE.sub(lambda match: _FACE_EMOJI.get(match.group(1), ""), content)

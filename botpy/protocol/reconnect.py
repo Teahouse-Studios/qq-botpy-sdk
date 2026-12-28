@@ -20,13 +20,35 @@ class CloseAction:
 class ReconnectPolicy:
     """Gateway 关闭码分类与跨连接重试退避状态。"""
 
+    INVALID_OPCODE = 4001
+    INVALID_PAYLOAD = 4002
     AUTH_FAILED = 4004
     INVALID_SESSION = 4006
     SEQ_OUT_OF_RANGE = 4007
     RATE_LIMITED = 4008
     SESSION_TIMEOUT = 4009
-    INSUFFICIENT_INTENTS = 4914
-    DISALLOWED_INTENTS = 4915
+    INVALID_SHARD = 4010
+    SHARDING_REQUIRED = 4011
+    INVALID_VERSION = 4012
+    INVALID_INTENTS = 4013
+    UNAUTHORIZED_INTENTS = 4014
+    BOT_OFFLINE = 4914
+    BOT_BANNED = 4915
+    # 兼容历史常量名称，分别对应 4914 与 4915 致命关闭代码。
+    INSUFFICIENT_INTENTS = BOT_OFFLINE
+    DISALLOWED_INTENTS = BOT_BANNED
+
+    _FATAL_REASONS = {
+        INVALID_OPCODE: "无效的操作码",
+        INVALID_PAYLOAD: "无效的消息数据",
+        INVALID_SHARD: "分片参数无效",
+        SHARDING_REQUIRED: "连接处理的频道数量过多，需要调整分片",
+        INVALID_VERSION: "协议版本无效",
+        INVALID_INTENTS: "事件订阅参数无效",
+        UNAUTHORIZED_INTENTS: "缺少事件订阅权限",
+        BOT_OFFLINE: "机器人已下架，仅允许连接沙箱环境",
+        BOT_BANNED: "机器人已被封禁，禁止连接",
+    }
 
     def __init__(
         self,
@@ -71,9 +93,8 @@ class ReconnectPolicy:
         if closing:
             return CloseAction(False, reason="客户端主动关闭")
 
-        if code in (self.INSUFFICIENT_INTENTS, self.DISALLOWED_INTENTS):
-            reason = "事件订阅权限不足" if code == self.INSUFFICIENT_INTENTS else "包含未授权的事件订阅"
-            return CloseAction(False, fatal=True, reason=reason)
+        if code in self._FATAL_REASONS:
+            return CloseAction(False, fatal=True, reason=self._FATAL_REASONS[code])
 
         if code == self.AUTH_FAILED:
             return CloseAction(True, refresh_token=True, reason="访问令牌无效")
@@ -81,11 +102,14 @@ class ReconnectPolicy:
         if code == self.RATE_LIMITED:
             return CloseAction(True, reconnect_delay=RATE_LIMIT_DELAY, reason="触发频率限制")
 
-        if code in (self.INVALID_SESSION, self.SEQ_OUT_OF_RANGE, self.SESSION_TIMEOUT, 9001, 9005):
+        if code == self.SESSION_TIMEOUT:
+            return CloseAction(True, reason="连接已过期，保留会话重连")
+
+        if code in (self.INVALID_SESSION, self.SEQ_OUT_OF_RANGE, 9001, 9005):
             return CloseAction(
                 True,
                 clear_session=True,
-                reason="会话无效或已过期",
+                reason="会话无效或序列号越界",
             )
 
         if code is not None and 4900 <= code <= 4913:

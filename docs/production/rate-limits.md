@@ -127,15 +127,15 @@ plan = limiter.plan_for(
 | `POST /v2/media-images/prepare`、`POST /v2/media-images/complete`、`DELETE /v2/media-images/{}/delete` | 每秒 10 次 | Markdown 素材图片准备、完成与删除 |
 | `GET /v2/media-images` | 每秒 30 次 | Markdown 素材图片分页列表 |
 | `POST /v2/generate_url_link` | 每秒 50 次 | 生成分享链接 |
-| `GET /v2/groups/{}/info`、`GET /v2/groups/{}/announces` | 每秒 30 次 | 群基本信息与群公告列表 |
-| `GET /v2/groups/{}/bot_state`、`GET /v2/groups/{}/members/{}`、`GET /v2/groups/{}/join_request_list`、`GET /v2/groups/{}/member_blacklist`、`POST /v2/groups/{}/batch_remove_members`、`GET /v2/groups/{}/restrict_chat_setting` | 每分钟 30 次 | 群管理查询与批量移除接口 |
+| `GET /v2/groups/{}/info`、`GET /v2/groups/{}/bot_state`、`GET /v2/groups/{}/announces` | 每秒 30 次 | 群基本信息、机器人群状态与群公告列表 |
+| `GET /v2/groups/{}/members/{}`、`GET /v2/groups/{}/join_request_list`、`GET /v2/groups/{}/member_blacklist`、`POST /v2/groups/{}/batch_remove_members`、`GET /v2/groups/{}/restrict_chat_setting` | 每分钟 30 次 | 群管理查询与批量移除接口 |
 | `GET /v2/groups/{}/members`、`POST /v2/groups/{}/member_blacklist`、`POST /v2/groups/{}/restrict_chat_setting`、`POST /v2/groups/{}/approval_join_request/{}` | 每分钟 60 次 | 群成员列表与管理写入接口 |
 | `GET`、`POST /v2/groups/join_approval_strategy` 及子路径（`/{}`、`/{}/execute`、`/{}/whitelist_users`） | 每分钟 60 次 | 入群自动审批策略接口 |
 | `GET /v2/menu`、`GET /v2/panels`、`GET /v2/panels/{}` | 每分钟 30 次 | 菜单与命令面板查询 |
 | `PUT /v2/menu` | 每分钟 5 次 | 全局菜单更新 |
 | `POST /v2/panels`、`PUT /v2/panels/{}`、`DELETE /v2/panels/{}` | 每分钟 10 次 | 命令面板写入操作 |
 | `PUT /v2/panels/{}/target` | 每分钟 60 次 | 命令面板关联对象更新 |
-| 频道身份组、成员、禁止发言、表情表态、置顶、公告、日程、音频与论坛路由 | 每秒 50 次 | 覆盖 `BotAPI` 全部频道静态路由 |
+| 频道身份组、成员、禁止发言、表情表态、置顶、音频与论坛路由 | 每秒 50 次 | 覆盖 `BotAPI` 全部频道静态路由 <DocHint label="已下线项" kind="limit" text="频道公告与频道日程路由已在平台下线，规则表中的每秒 50 次条目仅为历史兼容方法保留。" /> |
 
 ## 下一步
 

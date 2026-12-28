@@ -99,11 +99,18 @@ class ClassificationTests(unittest.TestCase):
     def test_requested_codes_map_to_expected_categories(self):
         expected = {
             40034005: SendErrorCategory.PASSIVE_FALLBACK,
+            40034031: SendErrorCategory.PASSIVE_FALLBACK,
+            40034036: SendErrorCategory.PASSIVE_FALLBACK,
             40034128: SendErrorCategory.PASSIVE_FALLBACK,
+            40034014: SendErrorCategory.DUPLICATE,
             40054005: SendErrorCategory.DUPLICATE,
+            40034100: SendErrorCategory.UNREACHABLE,
             40034101: SendErrorCategory.UNREACHABLE,
             40054002: SendErrorCategory.UNREACHABLE,
             40054003: SendErrorCategory.UNREACHABLE,
+            40034141: SendErrorCategory.TRANSIENT,
+            50035001: SendErrorCategory.TRANSIENT,
+            50055007: SendErrorCategory.TRANSIENT,
         }
         for code, category in expected.items():
             with self.subTest(code=code):
@@ -155,15 +162,20 @@ class ClassificationTests(unittest.TestCase):
                 self.assertEqual(category, classify_send_error(code))
 
     def test_async_audit_codes_are_not_classified_as_failure(self):
-        # 304023/304024 是「异步受理成功」，不能出现在任何失败分类里。
+        # 304023、304024 与 40034120 属于异步受理或安全审核提交成功状态，独立保存在 ACCEPTED_ERR_CODES 中。
+        self.assertIn(40034120, ACCEPTED_ERR_CODES)
         for code in sorted(ACCEPTED_ERR_CODES):
             with self.subTest(code=code):
                 self.assertNotIn(code, DOCUMENTED_MESSAGE_CODES)
 
     def test_describe_send_error_uses_documented_wording(self):
         self.assertIn("msg_id", describe_send_error(40034005))
+        self.assertIn("msg_id", describe_send_error(40034036))
+        self.assertIn("去重", describe_send_error(40034014))
         self.assertIn("去重", describe_send_error(40054005))
         self.assertIn("非群成员", describe_send_error(40034101))
+        self.assertIn("群主", describe_send_error(40034105))
+        self.assertIn("流式消息", describe_send_error(50055007))
         self.assertEqual("", describe_send_error(999999))
 
 

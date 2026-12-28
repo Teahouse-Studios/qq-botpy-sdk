@@ -8,9 +8,9 @@
 
 | 领域 | 核心 `client.api` 方法 | 权限要求 |
 | --- | --- | --- |
-| 群信息 | `get_group_info()`、`get_group_bot_state()` | 平台白名单权限 <DocHint label="错误代码" kind="limit" text="群信息、机器人状态、群公告与群成员接口缺少白名单权限时，平台返回错误代码 `11253`。" /> |
-| 群公告 | `get_group_announces()` | 平台白名单权限 |
-| 群成员 | `get_group_members()`、`get_group_member()`、`batch_remove_group_members()` | 移除成员需要群管理员权限 |
+| 群信息 | `get_group_info()`、`get_group_bot_state()` | 机器人已在目标群聊内 <DocHint label="错误代码" kind="limit" text="目标群聊已注销或解散时，平台返回错误代码 `40011028`。" /> |
+| 群公告 | `get_group_announces()` | 机器人已在目标群聊内 |
+| 群成员 | `get_group_members()`、`get_group_member()`、`batch_remove_group_members()` | 成员查询为内邀接口，移除成员需要群管理员权限 <DocHint label="权限错误" kind="limit" text="应用无接口访问权限时返回 `11253`，群已解散时 `get_group_member()` 返回 `40011028`。\n移除成员时，机器人未启用操作开关返回 `40103011`，群主未启用操作开关返回 `40103012`。" /> |
 | 群黑名单 | `get_group_member_blacklist()`、`add_group_member_blacklist()`、`remove_group_member_blacklist()` | 需要群管理员权限 |
 | 入群审批 | `get_group_join_requests()`、`approve_group_join_request()`、`decline_group_join_request()`、自动审批策略接口 | 需要群管理员权限 |
 | 禁止发言 | `get_group_mute_setting()`、`set_group_member_mutes()` | 需要群管理员权限 |
@@ -46,7 +46,7 @@ class MyClient(botpy.Client):
         )
 
 
-client = MyClient(intents=botpy.Intents(public_messages=True))
+client = MyClient(intents=botpy.Intents(public_messages=True, group_member_event=True))
 ```
 
 ## 群信息
@@ -86,7 +86,6 @@ detail = await client.api.get_group_member(group_openid, member_openid)
 removed = await client.api.batch_remove_group_members(
     group_openid,
     [member_openid],
-    add_to_member_blacklist=True,
 )
 
 blacklist = await client.api.get_group_member_blacklist(group_openid, limit=50)
@@ -97,7 +96,7 @@ await client.api.remove_group_member_blacklist(group_openid, [member_openid])
 说明：
 
 - **成员查询**：`get_group_members()` 通过 `cursor=page["next_cursor"]` 翻页，单页最多返回 30 名成员。
-- **批量移除**：`batch_remove_group_members()` 单次最多移除 20 名成员，可通过 `add_to_member_blacklist=True` 同时将其加入群黑名单。
+- **批量移除**：`batch_remove_group_members()` 单次最多移除 20 名成员，请求体仅发送 `member_openids`，响应 `BatchRemoveMembersResult` 仅包含 `remove_members_result`（成功时为 `"success"`）。 <DocHint label="权限错误" kind="limit" text="机器人未启用移除群成员开关时返回 `40103011`，群主未启用该开关时返回 `40103012`。" /> <DocHint label="兼容参数" kind="detail" text="`add_to_member_blacklist` 仅作为已废弃的历史兼容参数保留，传入非 `None` 值会触发 `DeprecationWarning` 且请求体仍仅发送 `member_openids`。\n需要将成员加入群黑名单时，请单独调用 `add_group_member_blacklist()`。" />
 - **群黑名单**：支持分页查询、添加与移除，操作失败的 OpenID 会返回在 `fail_openids` 列表中。 <DocHint label="操作限制" kind="limit" text="`get_group_member_blacklist()` 默认 `limit=20`，上限 `100`。\n添加或移除接口单次最多操作 20 名成员（底层调用 `update_group_member_blacklist(group_openid, op=..., member_openids=...)`，`op` 可选 `'add'` 或 `'del'`），仅当目标用户不在群内时才能通过黑名单接口加入。" />
 
 ## 入群审批
@@ -126,7 +125,10 @@ await client.api.decline_group_join_request(
 )
 ```
 
-需要动态切换审批操作时，可调用通用接口 `handle_group_join_request()`。 <DocHint label="通用接口" kind="detail" text="签名为 `handle_group_join_request(group_openid, member_openid, *, op, join_request_id=None, reject_reason=None, add_to_member_blacklist=False)`，`op` 可选 `'approve'` 或 `'decline'`。\n仅当 `op='decline'` 时允许传入 `reject_reason` 或 `add_to_member_blacklist=True`。" />
+说明：
+
+- `get_group_join_requests(group_openid, *, cursor=None, limit=20)` 默认每页返回 20 条记录，`limit` 取值范围为 1 至 50。
+- `decline_group_join_request()` 与 `GroupJoinRequestEvent.decline()` 均支持 `add_to_member_blacklist=True`，拒绝申请的同时将目标用户加入群黑名单。需要动态切换审批操作时，可调用通用接口 `handle_group_join_request()`。 <DocHint label="通用接口" kind="detail" text="签名为 `handle_group_join_request(group_openid, member_openid, *, op, join_request_id=None, reject_reason=None, add_to_member_blacklist=False)`，`op` 可选 `'approve'` 或 `'decline'`。\n仅当 `op='decline'` 时允许传入 `reject_reason` 或 `add_to_member_blacklist=True`。" />
 
 ### 自动审批策略
 
@@ -152,7 +154,7 @@ await client.api.execute_group_join_approval_strategy(strategy_id)
 
 说明：
 
-- 策略管理还提供查询、更新与删除接口。 <DocHint label="其他接口" kind="detail" text="对应方法分别为 `get_group_join_approval_strategies()`、`update_group_join_approval_strategy()` 与 `delete_group_join_approval_strategy()`。" />
+- 策略管理还提供查询、更新与删除接口。 <DocHint label="其他接口" kind="detail" text="对应方法分别为 `get_group_join_approval_strategies(*, cursor=None, limit=20)`、`update_group_join_approval_strategy()` 与 `delete_group_join_approval_strategy()`。\n`get_group_join_approval_strategies()` 的 `limit` 取值范围为 1 至 50。" />
 - 创建策略时 `group_openids` 与 `group_ids` 必须二选一，白名单号码列表请统一传入字符串。 <DocHint label="数量上限" kind="limit" text="单条策略单次最多关联 100 个群，单个机器人最多创建 20 条策略。\n`update_group_join_approval_whitelist()` 单次最多添加或移除 10000 个号码，`whitelist_users` 传入字符串列表可避免整数精度丢失。" />
 
 ## 禁止发言
@@ -179,11 +181,11 @@ await client.api.set_group_member_mutes(
 )
 ```
 
-`set_group_member_mutes()` 支持 `"add"`、`"update"`、`"del"` 3 种操作，单次最多操作 10 名成员。 <DocHint label="时间格式" kind="detail" text="`mute_expire_at` 使用 RFC 3339 时间字符串，解除禁止发言时传入空字符串。" />
+`set_group_member_mutes()` 支持 `"add"`、`"update"`、`"del"` 3 种操作，单次最多操作 20 名成员。 <DocHint label="时间格式" kind="detail" text="`mute_expire_at` 使用 RFC 3339 时间字符串，解除禁止发言时传入空字符串。" />
 
 ## 群管理事件
 
-监听群管理事件需要启用 `public_messages`（`1 << 25`），监听群成员进出事件还需要启用 `group_member_event`（`1 << 24`）。
+监听群管理事件需要启用 `public_messages`（`1 << 25`），监听群成员进出与入群申请事件还需要启用 `group_member_event`（`1 << 24`）。
 
 下表列出当前活跃的群管理与群成员事件回调：
 
@@ -191,7 +193,7 @@ await client.api.set_group_member_mutes(
 | --- | --- | --- | --- |
 | `on_group_add_robot` | `GroupManageEvent` | `public_messages` | 机器人加入群聊 |
 | `on_group_del_robot` | `GroupManageEvent` | `public_messages` | 机器人退出群聊 |
-| `on_group_join_request` | `GroupJoinRequestEvent` | `public_messages` | 用户申请加入群聊 |
+| `on_group_join_request` | `GroupJoinRequestEvent` | `group_member_event` | 用户申请加入群聊 |
 | `on_group_bot_proactive_msg_change` | `GroupBotProactiveMsgChangeEvent` | `public_messages` | 机器人主动消息开关变更 |
 | `on_group_bot_recv_scope_change` | `GroupBotRecvScopeChangeEvent` | `public_messages` | 机器人接收消息范围变更 <DocHint label="已下线" kind="limit" text="平台已下线 `GROUP_MSG_RECEIVE` 与 `GROUP_MSG_REJECT` 事件，新代码请使用 `on_group_bot_recv_scope_change`。\n收到旧事件时 SDK 仍会分发至 `on_group_msg_receive` 或 `on_group_msg_reject` 并发出 `DeprecationWarning`。" /> |
 | `on_group_member_role_change` | `GroupMemberRoleChangeEvent` | `public_messages` | 群成员角色变更 |
@@ -220,7 +222,7 @@ client = MyClient(intents=botpy.Intents(public_messages=True, group_member_event
 
 说明：
 
-- 调用 `client.api.post_group_message()` 通过 `event_id` 回复事件时，平台支持 `INTERACTION_CREATE`、`GROUP_ADD_ROBOT`、`GROUP_BOT_RECV_SCOPE_CHANGE` 3 类事件。 <DocHint label="应用绑定" kind="detail" text="群聊绑定第三方应用时，`GROUP_ADD_ROBOT`、`GROUP_DEL_ROBOT`、`GROUP_MEMBER_ADD`、`GROUP_MEMBER_REMOVE` 事件会携带 `union_group_openid`。" />
+- 调用 `client.api.post_group_message()` 通过 `event_id` 回复事件时，SDK 会将 `event_id` 原样传递至平台，支持事件以平台服务端实际校验为准。 <DocHint label="支持事件" kind="detail" text="开放平台更新日志标注支持 `INTERACTION_CREATE`、`GROUP_ADD_ROBOT` 与 `GROUP_BOT_RECV_SCOPE_CHANGE`，接口参考页仅列出前 2 项，支持范围请以线上实际返回为准。" /> <DocHint label="应用绑定" kind="detail" text="群聊绑定第三方应用时，`GROUP_ADD_ROBOT`、`GROUP_DEL_ROBOT`、`GROUP_MEMBER_ADD`、`GROUP_MEMBER_REMOVE` 事件会携带 `union_group_openid`。" />
 
 ## 下一步
 

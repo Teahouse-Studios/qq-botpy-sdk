@@ -228,7 +228,10 @@ class MessageRecallError(ApiError):
 
 
 class RecallPermissionDeniedError(MessageRecallError):
-    """无撤回权限（群聊错误代码 40062003），机器人非群管理员且消息非自身发送。"""
+    """无撤回权限（错误代码 40062003、40064007 或 40064008）。
+
+    例如机器人非群管理员、机器人未启用撤回权限或群主未授权撤回他人消息。
+    """
 
     reason = "permission_denied"
 
@@ -240,7 +243,7 @@ class RecallWindowExpiredError(MessageRecallError):
 
 
 class MessageRecalledByOtherError(MessageRecallError):
-    """消息已被其他成员撤回（群聊错误代码 40064009）。"""
+    """消息已被其他成员撤回（错误代码 40064009 或 40064011）。"""
 
     reason = "recalled_by_other"
 
@@ -260,8 +263,11 @@ class RecallRetryableError(MessageRecallError):
 _RECALL_ERROR_TYPES = {
     40062003: RecallPermissionDeniedError,
     40064004: RecallWindowExpiredError,
+    40064007: RecallPermissionDeniedError,
+    40064008: RecallPermissionDeniedError,
     40064009: MessageRecalledByOtherError,
     40064010: MessageAlreadyRecalledError,
+    40064011: MessageRecalledByOtherError,
     50065001: RecallRetryableError,
 }
 

@@ -1,6 +1,19 @@
-from typing import Any, Dict, Mapping, Optional, Tuple, cast
+from typing import Any, Dict, List, Mapping, Optional, Tuple, cast
 
-from .models import ChatScope, InboundAttachment, InboundMessage, RawEvent, ReplyTarget
+from .models import (
+    ChatScope,
+    InboundAttachment,
+    InboundInteraction,
+    InboundInteractionResolved,
+    InboundMention,
+    InboundMessage,
+    NudgeInfo,
+    NudgeUser,
+    RawEvent,
+    ReplyTarget,
+    SubscribeMessageStatus,
+    SubscribeMessageTemplateResult,
+)
 
 # 检索嵌套消息元素中的 ARK 卡片类型时允许的最大递归层级。
 MAX_ARK_EXTRACTION_DEPTH = 32
@@ -68,6 +81,8 @@ def normalize_inbound_message(event: RawEvent) -> Optional[InboundMessage]:
     if not isinstance(ark_data, Mapping):
         ark_data = None
     msg_elements = _parse_msg_elements(data.get("msg_elements"))
+    mentions = _parse_mentions(data.get("mentions"))
+    nudge = parse_nudge(data.get("nudge"))
     ark_type = _extract_ark_type(data)
     if ark_type is not None:
         metadata["ark_type"] = ark_type
@@ -101,7 +116,165 @@ def normalize_inbound_message(event: RawEvent) -> Optional[InboundMessage]:
         ark_type=ark_type,
         ark_data=dict(ark_data) if ark_data is not None else None,
         msg_elements=msg_elements,
+        mentions=mentions,
+        nudge=nudge,
     )
+
+
+def parse_nudge(value: Any) -> Optional[NudgeInfo]:
+    """将戳一戳事件数据解析为结构化 ``NudgeInfo`` 对象。
+
+    :param value: 原始 ``nudge`` 字典或已有 ``NudgeInfo`` 实例。
+    :return: 解析所得的 ``NudgeInfo``，输入无效时返回 ``None``。
+    """
+
+    if isinstance(value, NudgeInfo):
+        return value
+    if not isinstance(value, Mapping):
+        return None
+    return NudgeInfo(
+        from_user=_parse_nudge_user(value.get("from")),
+        to_user=_parse_nudge_user(value.get("to")),
+        action=_optional_string(value.get("action")),
+        raw=dict(value),
+    )
+
+
+def normalize_inbound_interaction(event: RawEvent) -> Optional[InboundInteraction]:
+    """将 ``INTERACTION_CREATE`` 原始事件解析为统一互动事件模型。
+
+    :param event: 传输层解析所得的原始事件对象。
+    :return: 解析所得的 ``InboundInteraction``，非互动事件或缺少互动 ID 时返回 ``None``。
+    """
+
+    if event.event_type.upper() != "INTERACTION_CREATE" or not isinstance(event.data, Mapping):
+        return None
+    data = event.data
+    interaction_id = _optional_string(data.get("id"))
+    if not interaction_id:
+        return None
+
+    inner_data = data.get("data")
+    inner_mapping = inner_data if isinstance(inner_data, Mapping) else {}
+    resolved_raw = inner_mapping.get("resolved")
+    resolved_mapping = resolved_raw if isinstance(resolved_raw, Mapping) else {}
+    message_scene = resolved_mapping.get("message_scene")
+    authorize_data = resolved_mapping.get("authorize_data")
+
+    resolved = InboundInteractionResolved(
+        button_id=_optional_string(resolved_mapping.get("button_id")),
+        button_data=_optional_string(resolved_mapping.get("button_data")),
+        message_id=_optional_string(resolved_mapping.get("message_id")),
+        user_id=_optional_string(resolved_mapping.get("user_id")),
+        feature_id=_optional_string(resolved_mapping.get("feature_id")),
+        feedback_opt=_optional_string(resolved_mapping.get("feedback_opt")),
+        checked=_optional_int(resolved_mapping.get("checked")),
+        action=_optional_string(resolved_mapping.get("action")),
+        message_scene=dict(message_scene) if isinstance(message_scene, Mapping) else None,
+        authorize_data=dict(authorize_data) if isinstance(authorize_data, Mapping) else None,
+        raw=dict(resolved_mapping),
+    )
+
+    return InboundInteraction(
+        id=interaction_id,
+        interaction_type=_optional_int(data.get("type")),
+        data_type=_optional_int(inner_mapping.get("type")),
+        scene=_optional_string(data.get("scene")),
+        chat_type=_optional_int(data.get("chat_type")),
+        application_id=_optional_string(data.get("application_id")),
+        guild_id=_optional_string(data.get("guild_id")),
+        channel_id=_optional_string(data.get("channel_id")),
+        user_openid=_optional_string(data.get("user_openid")),
+        group_openid=_optional_string(data.get("group_openid")),
+        group_member_openid=_optional_string(data.get("group_member_openid")),
+        timestamp=_optional_string(data.get("timestamp")),
+        version=_optional_int(data.get("version")),
+        event_id=event.event_id,
+        resolved=resolved,
+        raw=dict(data),
+    )
+
+
+def normalize_subscribe_message_status(event: RawEvent) -> Optional[SubscribeMessageStatus]:
+    """将 ``SUBSCRIBE_MESSAGE_STATUS`` 原始事件解析为订阅授权状态模型。
+
+    :param event: 传输层解析所得的原始事件对象。
+    :return: 解析所得的 ``SubscribeMessageStatus``，非目标事件时返回 ``None``。
+    """
+
+    if event.event_type.upper() != "SUBSCRIBE_MESSAGE_STATUS" or not isinstance(event.data, Mapping):
+        return None
+    data = event.data
+    raw_results = data.get("result")
+    results: List[SubscribeMessageTemplateResult] = []
+    if isinstance(raw_results, list):
+        for item in raw_results:
+            if not isinstance(item, Mapping):
+                continue
+            results.append(
+                SubscribeMessageTemplateResult(
+                    template_id=_optional_int(item.get("template_id")),
+                    custom_template_id=_optional_string(item.get("custom_template_id")),
+                    op=_optional_int(item.get("op")),
+                    subscribe_id=_optional_string(item.get("subscribe_id")),
+                    subscribe_ts=_optional_int(item.get("subscribe_ts")),
+                    update_ts=_optional_int(item.get("update_ts")),
+                    raw=dict(item),
+                )
+            )
+    return SubscribeMessageStatus(
+        group_openid=_optional_string(data.get("group_openid")),
+        openid=_optional_string(data.get("openid")),
+        result=results,
+        event_id=event.event_id,
+        raw=dict(data),
+    )
+
+
+def _parse_nudge_user(value: Any) -> Optional[NudgeUser]:
+    if isinstance(value, NudgeUser):
+        return value
+    if not isinstance(value, Mapping):
+        return None
+    return NudgeUser(
+        id=_optional_string(value.get("id")),
+        username=_optional_string(value.get("username")),
+        user_openid=_optional_string(value.get("user_openid")),
+        member_openid=_optional_string(value.get("member_openid")),
+        member_nickname=_optional_string(value.get("member_nickname")),
+        union_openid=_optional_string(value.get("union_openid")),
+        bot=_optional_bool(value.get("bot")),
+        is_you=_optional_bool(value.get("is_you")),
+        raw=dict(value),
+    )
+
+
+def _parse_mentions(value: Any) -> List[InboundMention]:
+    if not isinstance(value, list):
+        return []
+    mentions: List[InboundMention] = []
+    for item in value:
+        if isinstance(item, InboundMention):
+            mentions.append(item)
+            continue
+        if not isinstance(item, Mapping):
+            continue
+        mentions.append(
+            InboundMention(
+                id=_optional_string(item.get("id")),
+                username=_optional_string(item.get("username")),
+                bot=_optional_bool(item.get("bot")),
+                member_openid=_optional_string(item.get("member_openid")),
+                member_role=_optional_string(item.get("member_role")),
+                member_nickname=_optional_string(item.get("member_nickname")),
+                is_you=_optional_bool(item.get("is_you")),
+                scope=_optional_string(item.get("scope")),
+                avatar=_optional_string(item.get("avatar")),
+                union_openid=_optional_string(item.get("union_openid")),
+                raw=dict(item),
+            )
+        )
+    return mentions
 
 
 def _parse_msg_elements(value: Any) -> list[Dict[str, Any]]:
@@ -180,6 +353,7 @@ def _message_metadata(data: Mapping[str, Any]) -> Dict[str, Any]:
         "mentions",
         "msg_elements",
         "msg_seq",
+        "nudge",
         "seq",
         "seq_in_channel",
         "src_guild_id",
@@ -221,3 +395,7 @@ def _optional_string(value: Any) -> Optional[str]:
 
 def _optional_int(value: Any) -> Optional[int]:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _optional_bool(value: Any) -> Optional[bool]:
+    return value if isinstance(value, bool) else None

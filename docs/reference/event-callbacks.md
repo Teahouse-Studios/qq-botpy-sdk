@@ -34,7 +34,7 @@ class MyClient(botpy.Client):
 | `public_messages` | `on_message_group_create(self, message)` | `GroupMessage`（`botpy.message`） | 收到群内消息事件（`GROUP_MESSAGE_CREATE`） |
 | `public_messages` | `on_group_add_robot(self, event)` | `GroupManageEvent`（`botpy.manage`） | 机器人加入群聊 |
 | `public_messages` | `on_group_del_robot(self, event)` | `GroupManageEvent`（`botpy.manage`） | 机器人退出群聊 |
-| `public_messages` | `on_group_join_request(self, event)` | `GroupJoinRequestEvent`（`botpy.manage`） | 用户申请加入群聊 |
+| `group_member_event` | `on_group_join_request(self, event)` | `GroupJoinRequestEvent`（`botpy.manage`） | 用户申请加入群聊 |
 | `public_messages` | `on_group_bot_proactive_msg_change(self, event)` | `GroupBotProactiveMsgChangeEvent`（`botpy.manage`） | 机器人主动消息开关变更 |
 | `public_messages` | `on_group_bot_recv_scope_change(self, event)` | `GroupBotRecvScopeChangeEvent`（`botpy.manage`） | 机器人接收消息范围变更 |
 | `public_messages` | `on_group_member_role_change(self, event)` | `GroupMemberRoleChangeEvent`（`botpy.manage`） | 群成员角色变更 |
@@ -49,16 +49,22 @@ class MyClient(botpy.Client):
 | Intent | 回调方法 | 参数类型（导入路径） | 触发说明 |
 | --- | --- | --- | --- |
 | `public_messages` | `on_c2c_message_create(self, message)` | `C2CMessage`（`botpy.message`） | 收到单聊（C2C）消息（`C2C_MESSAGE_CREATE`） |
-| `public_messages` | `on_friend_add(self, event)` | `C2CManageEvent`（`botpy.manage`） | 用户添加机器人为好友 |
-| `public_messages` | `on_friend_del(self, event)` | `C2CManageEvent`（`botpy.manage`） | 用户删除机器人好友 |
+| `public_messages` | `on_friend_add(self, event)` | `C2CManageEvent`（`botpy.manage`） | 用户添加机器人为好友 <DocHint label="事件字段" kind="detail" text="`C2CManageEvent` 提供 `openid`、`timestamp`、`scene`（来源场景值）、`scene_param`（分享链接回传 `callback_data`）、`short_code`（分享短链接代码）、`author.union_openid` 与便捷属性 `union_openid`。" /> |
+| `public_messages` | `on_friend_del(self, event)` | `C2CManageEvent`（`botpy.manage`） | 用户删除机器人好友 <DocHint label="事件字段" kind="detail" text="提供 `openid`、`timestamp`、`author.union_openid` 与便捷属性 `union_openid`。" /> |
 | `public_messages` | `on_c2c_msg_receive(self, event)` | `C2CManageEvent`（`botpy.manage`） | 单聊用户允许机器人发送主动消息 |
 | `public_messages` | `on_c2c_msg_reject(self, event)` | `C2CManageEvent`（`botpy.manage`） | 单聊用户拒绝机器人发送主动消息 |
+
+## 订阅消息事件
+
+| Intent | 回调方法 | 参数类型（导入路径） | 触发说明 |
+| --- | --- | --- | --- |
+| `public_messages` | `on_subscribe_message_status(self, event)` | `SubscribeMessageStatusEvent`（`botpy.manage`） | 用户或群聊订阅消息授权状态变更（`SUBSCRIBE_MESSAGE_STATUS`） <DocHint label="事件字段" kind="detail" text="提供 `group_openid`（群订阅）、`openid`（个人订阅）与 `result` 列表。\n`result` 元素包含 `template_id`、`custom_template_id`、`op`（`1` 允许，`2` 拒绝）、`subscribe_id`、`subscribe_ts` 与 `update_ts`，兼容字典下标读取，也可使用 `botpy.protocol.normalize_subscribe_message_status()` 解析为 `SubscribeMessageStatus`。" /> |
 
 ## 互动事件
 
 | Intent | 回调方法 | 参数类型（导入路径） | 触发说明 |
 | --- | --- | --- | --- |
-| `interaction` | `on_interaction_create(self, interaction)` | `Interaction`（`botpy.interaction`） | 收到按钮点击等互动事件 |
+| `interaction` | `on_interaction_create(self, interaction)` | `Interaction`（`botpy.interaction`） | 收到消息按钮、单聊快捷菜单或消息反馈等互动事件 |
 
 ## 频道事件
 

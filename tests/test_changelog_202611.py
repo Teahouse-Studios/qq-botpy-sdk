@@ -124,7 +124,7 @@ class ChangelogApiTests(unittest.IsolatedAsyncioTestCase):
         info = match_route("GET", "/v2/groups/group/info", DEFAULT_ROUTE_RULES)
         bot_state = match_route("GET", "/v2/groups/group/bot_state", DEFAULT_ROUTE_RULES)
         self.assertEqual((RateLimitBudget(30, 1.0),), DEFAULT_ROUTE_RULES[info].budgets)
-        self.assertEqual((RateLimitBudget(30, 60.0),), DEFAULT_ROUTE_RULES[bot_state].budgets)
+        self.assertEqual((RateLimitBudget(30, 1.0),), DEFAULT_ROUTE_RULES[bot_state].budgets)
 
 
 class RecallErrorTests(unittest.IsolatedAsyncioTestCase):
@@ -132,8 +132,11 @@ class RecallErrorTests(unittest.IsolatedAsyncioTestCase):
         cases = {
             40062003: (RecallPermissionDeniedError, "permission_denied"),
             40064004: (RecallWindowExpiredError, "window_expired"),
+            40064007: (RecallPermissionDeniedError, "permission_denied"),
+            40064008: (RecallPermissionDeniedError, "permission_denied"),
             40064009: (MessageRecalledByOtherError, "recalled_by_other"),
             40064010: (MessageAlreadyRecalledError, "already_recalled_by_bot"),
+            40064011: (MessageRecalledByOtherError, "recalled_by_other"),
             50065001: (RecallRetryableError, "retry_later"),
         }
         for code, (error_type, reason) in cases.items():

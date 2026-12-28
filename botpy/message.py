@@ -1,7 +1,7 @@
 from typing import TYPE_CHECKING, Any, Dict, Mapping, Optional, cast
 
-from .protocol.events import extract_ark_type
-from .protocol.models import ChatScope, InboundAttachment, InboundMessage, ReplyTarget
+from .protocol.events import extract_ark_type, parse_nudge
+from .protocol.models import ChatScope, InboundAttachment, InboundMention, InboundMessage, ReplyTarget
 from .types import gateway
 
 if TYPE_CHECKING:
@@ -71,8 +71,30 @@ def _attachment_from_inbound(attachment_cls: type, item: InboundAttachment) -> A
             "id": raw.get("id", None) if isinstance(raw, Mapping) else None,
             "size": item.size,
             "url": item.url,
+            "voice_wav_url": item.voice_wav_url,
+            "asr_refer_text": item.asr_refer_text,
         }
     )
+
+
+def _mention_from_inbound(mention_cls: type, item: InboundMention) -> Any:
+    merged: Dict[str, Any] = dict(item.raw) if isinstance(item.raw, Mapping) else {}
+    for field_name in (
+        "id",
+        "username",
+        "avatar",
+        "bot",
+        "union_openid",
+        "member_openid",
+        "member_role",
+        "member_nickname",
+        "is_you",
+        "scope",
+    ):
+        value = getattr(item, field_name)
+        if value is not None:
+            merged[field_name] = value
+    return mention_cls(merged)
 
 
 class Message:
@@ -169,6 +191,7 @@ class Message:
 
     class _Attachments:
         def __init__(self, data):
+            data = data if isinstance(data, Mapping) else {}
             self.content_type = data.get("content_type", None)
             self.filename = data.get("filename", None)
             self.height = data.get("height", None)
@@ -176,6 +199,8 @@ class Message:
             self.id = data.get("id", None)
             self.size = data.get("size", None)
             self.url = data.get("url", None)
+            self.voice_wav_url = data.get("voice_wav_url", None)
+            self.asr_refer_text = data.get("asr_refer_text", None)
 
         def __repr__(self):
             return str(self.__dict__)
@@ -279,6 +304,7 @@ class DirectMessage:
 
     class _Attachments:
         def __init__(self, data):
+            data = data if isinstance(data, Mapping) else {}
             self.content_type = data.get("content_type", None)
             self.filename = data.get("filename", None)
             self.height = data.get("height", None)
@@ -286,6 +312,8 @@ class DirectMessage:
             self.id = data.get("id", None)
             self.size = data.get("size", None)
             self.url = data.get("url", None)
+            self.voice_wav_url = data.get("voice_wav_url", None)
+            self.asr_refer_text = data.get("asr_refer_text", None)
 
         def __repr__(self):
             return str(self.__dict__)
@@ -336,6 +364,7 @@ class BaseMessage:
         "message_type",
         "ark_data",
         "msg_elements",
+        "nudge",
     )
 
     def __init__(
@@ -355,7 +384,11 @@ class BaseMessage:
         self.id = data.get("id", None)
         self.content = data.get("content", None)
         self.message_reference = self._MessageRef(data.get("message_reference") or {})
-        self.mentions = [self._User(items) for items in data.get("mentions") or ()]
+        mention_cls = getattr(self, "_MentionUser", self._User)
+        if inbound is not None and inbound.mentions:
+            self.mentions = [_mention_from_inbound(mention_cls, item) for item in inbound.mentions]
+        else:
+            self.mentions = [mention_cls(items) for items in data.get("mentions") or ()]
         if inbound is not None and inbound.attachments:
             self.attachments = [_attachment_from_inbound(self._Attachments, item) for item in inbound.attachments]
         else:
@@ -364,12 +397,20 @@ class BaseMessage:
         self.timestamp = data.get("timestamp", None)
         self.event_id = event_id
         self.message_scene = data.get("message_scene", None)
-        # 群聊与单聊消息类型取值包括 0（纯文本）、3（结构化卡片）、101（并行消息）、102（聊天记录）和 103（引用消息）。
-        self.message_type = data.get("message_type", None)
+        # 群聊与单聊消息类型包括 0（普通文本）、3（结构化卡片）、101（并行消息）、
+        # 102（聊天记录）、103（引用消息）和 104（戳一戳）。
+        if inbound is not None and inbound.message_type is not None:
+            self.message_type = inbound.message_type
+        else:
+            self.message_type = data.get("message_type", None)
         # 结构化卡片（message_type 为 3）的数据，包含 ark_type 字段。
         self.ark_data = data.get("ark_data", None)
         # 被引用消息或合并转发中的消息元素，其中可能包含实际的 ARK 卡片。
         self.msg_elements = data.get("msg_elements") or []
+        if inbound is not None and inbound.nudge is not None:
+            self.nudge = inbound.nudge
+        else:
+            self.nudge = parse_nudge(data.get("nudge"))
 
     @property
     def ark_type(self) -> Optional[str]:
@@ -398,6 +439,7 @@ class BaseMessage:
 
     class _Attachments:
         def __init__(self, data):
+            data = data if isinstance(data, Mapping) else {}
             self.content_type = data.get("content_type", None)
             self.filename = data.get("filename", None)
             self.height = data.get("height", None)
@@ -405,6 +447,8 @@ class BaseMessage:
             self.id = data.get("id", None)
             self.size = data.get("size", None)
             self.url = data.get("url", None)
+            self.voice_wav_url = data.get("voice_wav_url", None)
+            self.asr_refer_text = data.get("asr_refer_text", None)
 
         def __repr__(self):
             return str(self.__dict__)
@@ -450,6 +494,7 @@ class GroupMessage(BaseMessage):
 
     class _User:
         def __init__(self, data):
+            data = data if isinstance(data, Mapping) else {}
             self.id = data.get("id", None)
             self.username = data.get("username", None)
             self.avatar = data.get("avatar", None)
@@ -461,6 +506,13 @@ class GroupMessage(BaseMessage):
 
         def __repr__(self):
             return str(self.__dict__)
+
+    class _MentionUser(_User):
+        def __init__(self, data):
+            data = data if isinstance(data, Mapping) else {}
+            super().__init__(data)
+            self.is_you = data.get("is_you", None)
+            self.scope = data.get("scope", None)
 
     async def reply(self, **kwargs):
         if self._sender is not None:

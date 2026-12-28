@@ -399,7 +399,7 @@ DEFAULT_ROUTE_RULES: Dict[str, RouteRule] = _RuleTable(
         "DELETE /v2/media-images/{}/delete": RouteRule((RateLimitBudget(10, 1.0),)),
         "POST /v2/generate_url_link": RouteRule((RateLimitBudget(50, 1.0),)),
         "GET /v2/groups/{}/announces": RouteRule((RateLimitBudget(30, 1.0),)),
-        "GET /v2/groups/{}/bot_state": RouteRule((RateLimitBudget(30, 60.0),)),
+        "GET /v2/groups/{}/bot_state": RouteRule((RateLimitBudget(30, 1.0),)),
         "GET /v2/groups/{}/info": RouteRule((RateLimitBudget(30, 1.0),)),
         "GET /v2/groups/{}/members": RouteRule((RateLimitBudget(60, 60.0),)),
         "GET /v2/groups/{}/members/{}": RouteRule((RateLimitBudget(30, 60.0),)),

@@ -104,7 +104,6 @@ class GroupBlacklistResult(TypedDict):
 
 class BatchRemoveMembersResult(TypedDict):
     remove_members_result: str
-    add_to_member_blacklist_fail_openids: List[str]
 
 
 class ReviewQA(TypedDict):

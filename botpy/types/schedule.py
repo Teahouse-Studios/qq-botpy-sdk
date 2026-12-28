@@ -7,7 +7,7 @@ RemindType = Literal[0, 1, 2, 3, 4, 5]
 
 
 class Schedule(TypedDict):
-    """频道日程信息。
+    """频道日程信息（对应接口已下线，仅为历史兼容保留）。
 
     ``remind_type`` 取值说明：
 

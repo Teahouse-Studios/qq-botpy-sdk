@@ -2,7 +2,22 @@
 from enum import Enum, IntEnum
 from typing import List, Literal, TypedDict
 
-from .gateway import ARKData, ARKType, ArkData, ArkType, MessageExtras, MessagePayload, MsgElement  # noqa: F401
+from .gateway import (  # noqa: F401
+    ARKData,
+    ARKType,
+    ArkData,
+    ArkType,
+    C2CNudgeUser,
+    C2CUser,
+    GroupMentionsUser,
+    GroupNudgeUser,
+    GroupUser,
+    MessageExtras,
+    MessagePayload,
+    MsgElement,
+    Nudge,
+    NudgeUser,
+)
 from .inline import Keyboard, KeyboardContent  # noqa: F401
 
 
@@ -177,7 +192,7 @@ FileType = MediaFileType
 
 
 class MessageType(IntEnum):
-    """QQ 开放平台 ``msg_type``。"""
+    """QQ 开放平台 ``msg_type`` 与入站消息 ``message_type`` 枚举。"""
 
     TEXT = 0
     TEXT_IMAGE = 1
@@ -187,6 +202,7 @@ class MessageType(IntEnum):
     INPUT_NOTIFY = 6
     MEDIA = 7
     CARD = 8
+    NUDGE = 104
     # 保留小写名称别名以维持兼容。
     text = 0
     text_image = 1
@@ -196,6 +212,7 @@ class MessageType(IntEnum):
     input_notify = 6
     media = 7
     card = 8
+    nudge = 104
 
 
 GroupMessageType = MessageType
